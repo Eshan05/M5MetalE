@@ -1,0 +1,64 @@
+time=2026-12-10T18:20:32.326+05:30 level=INFO source=routes.go:2484 msg="server config" env="map[HTTPS_PROXY: HTTP_PROXY: LLAMA_ARG_FIT: LLAMA_ARG_FIT_TARGET: NO_PROXY:127.0.0.1,localhost,::1 OLLAMA_CONTEXT_LENGTH:0 OLLAMA_CREATE_REMOTE:false OLLAMA_DEBUG:INFO OLLAMA_DEBUG_LOG_REQUESTS:false OLLAMA_EDITOR: OLLAMA_FLASH_ATTENTION:false OLLAMA_GO_TEMPLATE:true OLLAMA_GPU_OVERHEAD:0 OLLAMA_HOST:http://127.0.0.1:11434 OLLAMA_IGPU_ENABLE: OLLAMA_KEEP_ALIVE:5m0s OLLAMA_KV_CACHE_TYPE: OLLAMA_LLM_LIBRARY: OLLAMA_LOAD_TIMEOUT:5m0s OLLAMA_MAX_LOADED_MODELS:0 OLLAMA_MAX_QUEUE:512 OLLAMA_MAX_TRANSFER_STREAMS:4 OLLAMA_MODELS:/Users/sys/.ollama/models OLLAMA_NOHISTORY:false OLLAMA_NOPRUNE:false OLLAMA_NO_CLOUD:false OLLAMA_NUM_PARALLEL:0 OLLAMA_ORIGINS:[http://localhost https://localhost http://localhost:* https://localhost:* http://127.0.0.1 https://127.0.0.1 http://127.0.0.1:* https://127.0.0.1:* http://0.0.0.0 https://0.0.0.0 http://0.0.0.0:* https://0.0.0.0:* app://* file://* tauri://* vscode-webview://* vscode-file://*] OLLAMA_REMOTES:[ollama.com] OLLAMA_SCHED_SPREAD:false http_proxy: https_proxy: no_proxy:127.0.0.1,localhost,::1]"
+time=2026-12-10T18:20:32.327+05:30 level=INFO source=routes.go:2486 msg="Ollama cloud disabled: false"
+time=2026-12-10T18:20:32.357+05:30 level=INFO source=images.go:1033 msg="total blobs: 1517"
+time=2026-12-10T18:20:32.363+05:30 level=INFO source=images.go:1042 msg="total unused blobs removed: 0"
+time=2026-12-10T18:20:32.365+05:30 level=INFO source=routes.go:2546 msg="Listening on 127.0.0.1:11434 (version 0.40.19)"
+time=2026-12-10T18:20:32.368+05:30 level=INFO source=runner.go:60 msg="discovering available GPUs..."
+time=2026-12-10T18:20:32.537+05:30 level=INFO source=types.go:32 msg="inference compute" id=0 filter_id=0 library=Metal compute=0.0 name=MTL0 description="Apple M5" libdirs=ollama driver=0.0 pci_id="" type=iGPU total="17.8 GiB" available="17.8 GiB"
+time=2026-12-10T18:20:32.537+05:30 level=INFO source=routes.go:2596 msg="vram-based default context" total_vram="17.8 GiB" default_num_ctx=4096
+[GIN] 2026/12/10 - 18:20:32 | 200 |   5.47ms |       127.0.0.1 | GET      "/api/version"
+time=2026-12-10T18:20:32.821+05:30 level=INFO source=sched.go:656 msg="system memory" total="24.0 GiB" free="9.7 GiB" free_swap="0 B"
+time=2026-12-10T18:20:32.821+05:30 level=INFO source=sched.go:663 msg="gpu memory" id=0 library=Metal available="17.3 GiB" free="17.8 GiB" minimum="512.0 MiB" overhead="0 B"
+time=2026-12-10T18:20:32.822+05:30 level=INFO source=client.go:544 msg="starting mlx runner subprocess" model=lfm3-omni:latest port=63539
+time=2026-12-10T18:20:32.824+05:30 level=INFO source=images.go:431 msg="template selection" model=registry.ollama.ai/library/lfm3-omni:latest selected=renderer_parser renderer=lfm3-omni parser=lfm3-omni go_template=null chat_template=null harmony=null renderer_parser="[completion vision tools audio speech]"
+time=2026-12-10T18:20:32.824+05:30 level=INFO source=sched.go:779 msg="loaded runners" count=1
+time=2026-12-10T18:20:32.861+05:30 level=INFO source=server.go:53 msg="MLX engine initialized" "MLX version"=0.32.5 device=gpu
+time=2026-12-10T18:20:32.943+05:30 level=INFO source=model.go:161 msg="Model architecture" arch=Lfm3OmniForConditionalGeneration
+time=2026-12-10T18:20:33.139+05:30 level=INFO source=runner.go:430 msg="Loaded tensors from manifest" count=1174
+time=2026-12-10T18:20:33.551+05:30 level=INFO source=model_recommendations.go:177 msg="model recommendations cache sleep scheduled" wait=4h8m44.06553029s consecutive_failures=0
+time=2026-12-10T18:20:33.554+05:30 level=INFO source=grammar.go:79 msg="Structured output initialized" library=xgrammar version=v0.2.9 vocab_size=128000 path=/opt/homebrew/Cellar/ollama/0.40.19_1/libexec/lib/ollama/mlx_metal_v4/libollama_xgrammar.dylib
+time=2026-12-10T18:20:33.588+05:30 level=INFO source=parallel.go:61 msg="MLX automatic parallelism" parallel=1 context_length=128000 projected_context_length=128000 full_context_bytes=4247241640 workspace=4294967296 headroom=7918075904
+time=2026-12-10T18:20:33.588+05:30 level=INFO source=runner.go:443 msg="Starting HTTP server" host=127.0.0.1 port=63539
+time=2026-12-10T18:20:33.588+05:30 level=INFO source=scheduler.go:229 msg="MLX request scheduler" parallel=1 drafting=shared-verification attention=per-request
+time=2026-12-10T18:20:33.626+05:30 level=INFO source=server.go:280 msg=ServeHTTP method=GET path=/v1/status took=58.041µs status="200 OK"
+time=2026-12-10T18:20:33.626+05:30 level=INFO source=client.go:114 msg="mlx runner is ready" port=63539
+time=2026-12-10T18:20:33.626+05:30 level=INFO source=prefix_cache.go:191 msg="cache miss" total=5 matched=0 cached=0 left=5
+time=2026-12-10T18:20:33.649+05:30 level=INFO source=pipeline.go:252 msg="Prompt processing progress" processed=4 total=5
+time=2026-12-10T18:20:33.820+05:30 level=INFO source=server.go:280 msg=ServeHTTP method=POST path=/v1/completions took=193.730167ms status="200 OK"
+[GIN] 2026/12/10 - 18:20:33 | 200 |       1s |       127.0.0.1 | POST     "/api/generate"
+[GIN] 2026/12/10 - 18:20:34 | 200 |  13.74ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:20:34 | 200 |  46.14ms |       127.0.0.1 | POST     "/api/show"
+[GIN] 2026/12/10 - 18:20:34 | 200 |  75.26ms |       127.0.0.1 | POST     "/api/show"
+[GIN] 2026/12/10 - 18:21:04 | 200 |  15.55ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:21:34 | 200 |  15.13ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:22:04 | 200 |  10.98ms |       127.0.0.1 | GET      "/api/tags"
+time=2026-12-10T18:22:26.767+05:30 level=INFO source=server.go:280 msg=ServeHTTP method=GET path=/v1/status took=50.833µs status="200 OK"
+time=2026-12-10T18:22:26.767+05:30 level=INFO source=prefix_cache.go:191 msg="cache miss" total=1 matched=0 cached=0 left=1
+time=2026-12-10T18:22:26.799+05:30 level=INFO source=server.go:280 msg=ServeHTTP method=POST path=/v1/completions took=31.978208ms status="200 OK"
+[GIN] 2026/12/10 - 18:22:26 | 200 |  32.84ms |       127.0.0.1 | POST     "/api/generate"
+[GIN] 2026/12/10 - 18:22:34 | 200 |  14.68ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:23:04 | 200 |  11.55ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:23:34 | 200 |  11.29ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:24:04 | 200 |  14.54ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:24:34 | 200 |  15.54ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:25:04 | 200 |   3.97ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:25:34 | 200 |   9.06ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:26:04 | 200 |  10.51ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:26:34 | 200 |  12.91ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:27:04 | 200 |  12.96ms |       127.0.0.1 | GET      "/api/tags"
+time=2026-12-10T18:27:26.810+05:30 level=INFO source=client.go:153 msg="stopping mlx runner subprocess" pid=77001
+[GIN] 2026/12/10 - 18:27:34 | 200 |  18.73ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:28:04 | 200 |  12.52ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:28:34 | 200 |   9.91ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:29:04 | 200 |  12.73ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:29:34 | 200 |  15.78ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:30:04 | 200 |   11.4ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:30:34 | 200 |   4.35ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:31:04 | 200 |  11.43ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:31:34 | 200 |  11.88ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:32:04 | 200 |   9.45ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:32:34 | 200 |  11.73ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:33:04 | 200 |  13.25ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:33:34 | 200 |   4.03ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:34:04 | 200 |  11.49ms |       127.0.0.1 | GET      "/api/tags"
+[GIN] 2026/12/10 - 18:34:34 | 200 |  15.28ms |       127.0.0.1 | GET      "/api/tags"

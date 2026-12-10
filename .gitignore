@@ -1,0 +1,7 @@
+.build/
+.venv-ref/
+ref/*.npy
+ref/*.bin
+ref/*.txt
+ref/*.npz
+ref/*.json
