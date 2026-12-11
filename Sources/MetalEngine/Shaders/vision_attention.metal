@@ -23,8 +23,10 @@ kernel void vision_online_attention(device half *queries [[buffer(0)]],
                                     uint group [[threadgroup_position_in_grid]],
                                     uint lane [[thread_index_in_simdgroup]]) {
     constexpr int M = 16, B = 64, D = 64;
-    const uint firstQuery = (group / heads) * M;
-    const uint head = group % heads;
+    // Adjacent groups for a head walk the same K/V tiles.
+    const uint blocks = (tokens + M - 1) / M;
+    const uint firstQuery = (group % blocks) * M;
+    const uint head = group / blocks;
     const uint kvHead = head / (heads / kvHeads);
     const uint queryStride = heads * D, kvStride = kvHeads * D;
     constexpr auto qkDescriptor = matmul2d_descriptor(M, B, D, false, true, false,
@@ -63,11 +65,21 @@ kernel void vision_online_attention(device half *queries [[buffer(0)]],
             qk.run(q, k, scores);
 
             float2 next = maxima;
-            for (auto it = scores.begin(); it != scores.end(); ++it) {
-                const auto i = scores.get_multidimensional_index(it);
-                const uint r = uint(i[1]) >> 3;
-                *it = base + uint(i[0]) < tokens ? *it * 0.125f : -INFINITY;
-                next[r] = max(next[r], *it);
+            // Only the final, partial tile needs a mask. Keep the same
+            // FP32 reduction order and exclude padded keys from the softmax.
+            if (base + B <= tokens) {
+                for (auto it = scores.begin(); it != scores.end(); ++it) {
+                    const uint r = uint(scores.get_multidimensional_index(it)[1]) >> 3;
+                    *it *= 0.125f;
+                    next[r] = max(next[r], *it);
+                }
+            } else {
+                for (auto it = scores.begin(); it != scores.end(); ++it) {
+                    const auto i = scores.get_multidimensional_index(it);
+                    const uint r = uint(i[1]) >> 3;
+                    *it = base + uint(i[0]) < tokens ? *it * 0.125f : -INFINITY;
+                    next[r] = max(next[r], *it);
+                }
             }
             next = max(next, simd_shuffle_xor(next, 1));
             next = max(next, simd_shuffle_xor(next, 8));

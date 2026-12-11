@@ -1,5 +1,5 @@
---- Sources/MetalEngine/MetalContext.swift
-+++ Sources/MetalEngine/MetalContext.swift
+--- Sources/MetalEngine/Core/Metal/MetalContext.swift
++++ Sources/MetalEngine/Core/Metal/MetalContext.swift
 @@ -84,6 +84,7 @@
              throw MetalEngineError.functionNotFound(function)
          }
@@ -84,8 +84,8 @@
          if let enc = batchEncoder {
              try encodeOps(
                  pso, buffers: buffers, constants: constants,
---- Sources/MetalEngine/LFM3GPU.swift
-+++ Sources/MetalEngine/LFM3GPU.swift
+--- Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
++++ Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
 @@ -1820,6 +1820,7 @@
          let h = config.hiddenSize
          poolIndex = 0

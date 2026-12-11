@@ -19,6 +19,22 @@ Both engines used the same LFM3 Omni checkpoint on the same Mac. The [benchmark 
 | [Four concurrent text requests](#text-generation) | **333.8 tok/s** | 261.8 tok/s | **28% higher** |
 | [Time to first playable audio](#speech-generation) | **53 ms** | 74 ms | **28% lower** |
 
+## MetalEngine vs MLX-VLM
+
+At 32K context, MetalEngine generated **96 tokens per second** with a peak worker footprint under **2 GB** on the same M5 Air.
+
+| LFM3 Omni · 128 output tokens | MetalEngine | MLX-VLM | Difference |
+|---|---:|---:|---:|
+| Text decode, 29–2,049 input tokens | **103.7 tok/s** | 82.7 tok/s | **25.3% higher** |
+| Code review, 2,049 input tokens → 128 output tokens | **1.79 s** | 2.43 s | **26.4% less time** |
+| Text decode, 32,585 input tokens | **96.0 tok/s** | 66.5 tok/s | **44.4% higher** |
+| Peak worker memory, 32,585 input tokens | **1.81 GB** | 5.04 GB | **64% lower** |
+
+> [!NOTE]
+> [BaseRT](https://github.com/basecompute/baseRT/blob/main/docs/guides/converting.md#supported-architectures) does not currently support LFM3 Omni.
+
+[Benchmark setup, precision controls and per-request results](docs/PERFORMANCE.md#text-generation-against-mlx-vlm)
+
 ## Quick start
 
 Use an Apple Silicon Mac with the Command Line Tools and Python 3.10+. The benchmarks used macOS 26.6 and Swift 6.3. If you already have `lfm3-omni:latest` in your Ollama store, skip the download.
@@ -113,9 +129,9 @@ Each column represents a separate session. Wattage is the [measured device-wide 
 ## Inside the engine
 
 - **[Metal kernels](Sources/MetalEngine/Shaders/)** unpack NVFP4 weights into tiles shared across SIMD groups and use TensorOps for vision projections.
-- **[Long-context decoding](Sources/MetalEngine/LFM3GPU.swift)** combines an INT8 full-attention cache with FP32 sliding attention and overlaps CPU command encoding with GPU execution.
-- **[Continuous batching](Sources/MetalEngine/ContinuousBatch.swift)** shares weight projections across active requests while keeping each sequence’s attention and convolution state independent.
+- **[Long-context decoding](Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift)** combines an INT8 full-attention cache with FP32 sliding attention and overlaps CPU command encoding with GPU execution.
+- **[Continuous batching](Sources/MetalEngine/Scheduling/ContinuousBatch.swift)** shares weight projections across active requests while keeping each sequence’s attention and convolution state independent.
 - **[Multimodal inference](docs/USAGE.md#mixed-requests-and-sampled-video)** projects audio and visual features into the language model. Streaming vision attention supports up to 8,192 prepared patches on supported hardware.
 - **[Speech synthesis](docs/USAGE.md#speech-generation)** overlaps Metal inference for the next frame with CPU synthesis of the current waveform.
 
-[Engine source](Sources/MetalEngine/) · [Kernel self-check](docs/USAGE.md#kernel-self-check) · [Evaluation suite](evals/README.md) · [Reproduce the benchmarks](evals/m5-air/historical/)
+[Engine source](Sources/MetalEngine/) · [Source layout](docs/USAGE.md#source-layout) · [Kernel self-check](docs/USAGE.md#kernel-self-check) · [Evaluation suite](evals/README.md) · [Reproduce the benchmarks](evals/m5-air/historical/)

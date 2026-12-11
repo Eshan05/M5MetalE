@@ -4,6 +4,8 @@ The [original report](../README.md) spans multiple builds. [Rebuild its measurem
 
 ## What survived
 
+[restore.py](restore.py) reconstructs the [pre-tuning attention, convolution and projection sources](prefill.patch) in a temporary directory. For the three full library snapshots it also restores the [vision tile order](vision-order.patch) before applying the version-specific patch. The original file hashes verify the result. See the [projection check](../vision/README.md) for the current implementation.
+
 [drivers.json](drivers.json) pins 29 original files by path in history.zip and SHA-256. The files in [drivers](drivers/) retain their original bytes, including old sibling paths. Run measure.py from this checkout. Running a driver directly in its archive directory can fail or write to that directory.
 
 | Original work | Recovered source | How the current rerun uses it |
@@ -13,11 +15,11 @@ The [original report](../README.md) spans multiple builds. [Rebuild its measurem
 | Round 17 media | Full share library, shaders and comparison clients | Original clients, current library |
 | Round 23 cached decode | Round 20 base plus the integrated runtime patch, shaders and replay driver | Original serial and prepared trial order, current library |
 | Partial attention | Full experiment library, batch driver and measurement scripts | Current integrated path only, with the original prompts for each width |
-| Four-row endurance | All 11 shaders match the release. The endurance client is in the parent directory | Rebuild and run with --four-rows and device counters |
+| Four-row endurance | All 11 original shaders are verified during restoration. The endurance client is in the parent directory | Rebuild and run with --four-rows and device counters |
 
 The complete matching Swift library trees for rounds 5 and 10 were unavailable. Retained binaries alone cannot establish their exact source revisions. The original and current head and KV choices differ by workload. Do not substitute the generic media-batch diagnostic for the published scheduler comparison.
 
-[kernels.json](kernels.json) maps 52 shader files across five bundles to their exact bytes. Identical files share one copy. [versions.json](versions.json) pins every Swift and Metal source in three recovered library trees. Restoration uses the library files at b15102a plus the adjacent patches and checks the resulting file set and hashes. Keep the working base unchanged. These are library reconstructions with placeholder executable targets, not complete historic checkouts. Run outside any Git working tree.
+[kernels.json](kernels.json) maps 52 shader files across five bundles to their exact bytes. Identical files share one copy. [versions.json](versions.json) pins every Swift and Metal source in three recovered library trees. Restoration maps the nested Swift sources back to their original flat paths by unique filename, applies the patches against the b15102a source contents and verifies the resulting file set and hashes. These are library reconstructions with placeholder executable targets, not complete historic checkouts. Run outside any Git working tree.
 
 ~~~sh
 h=evals/m5-air/historical

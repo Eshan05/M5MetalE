@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -19,19 +20,44 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def prefill_sources():
+    """Recover the shared inputs for the original shader and library snapshots."""
+    paths = ("Shaders/lfm3_ops.metal", "Shaders/vision_attention.metal",
+             "Models/LFM3/Text/LFM3GPU.swift")
+    with TemporaryDirectory() as tmp:
+        for rel in paths:
+            dest = Path(tmp) / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(BASE / rel, dest)
+        subprocess.run(["git", "apply", "--unidiff-zero", HERE / "prefill.patch"],
+                       cwd=tmp, check=True)
+        return {BASE / rel: (Path(tmp) / rel).read_bytes() for rel in paths}
+
+
 def verify():
+    originals = prefill_sources()
     for name, spec in index("drivers").items():
         if sha(HERE / name) != spec["sha256"]:
             raise ValueError(f"Original driver changed: {name}")
     for label, specs in index("kernels").items():
         for spec in specs.values():
-            if sha(REPO / spec["path"]) != spec["sha256"]:
+            path = REPO / spec["path"]
+            digest = hashlib.sha256(originals[path]).hexdigest() if path in originals else sha(path)
+            if digest != spec["sha256"]:
                 raise ValueError(f"Kernel mismatch in {label}: {spec['path']}")
+    return originals
 
 
 def restore(label, out):
     """Use a new directory. Never mix old kernels into the release build."""
-    verify()
+    originals = verify()
+
+    def copy_source(source, dest):
+        if source in originals:
+            dest.write_bytes(originals[source])
+        else:
+            shutil.copyfile(source, dest)
+
     out.mkdir(mode=0o700)
     engine = out / "Sources/MetalEngine"
     engine.mkdir(parents=True)
@@ -41,7 +67,7 @@ def restore(label, out):
         # Use the original module name and resources. SwiftPM also needs the
         # declared executable targets to exist even for a library-only build.
         shutil.copyfile(REPO / "Package.swift", out / "Package.swift")
-        for name in ("lfm3-check", "metal-engine"):
+        for name in ("Runtime", "Benchmarks"):
             folder = out / "Sources" / name
             folder.mkdir()
             (folder / "main.swift").write_text("// Unused in historical library builds\n")
@@ -49,12 +75,20 @@ def restore(label, out):
             if bundle and name.startswith("Shaders/"):
                 continue
             (engine / name).parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(BASE / name, engine / name)
+            # Historical Swift targets were flat. Recreate that layout before
+            # applying the original patches, then verify every output digest.
+            source = BASE / name
+            if name.endswith(".swift"):
+                matches = list(BASE.rglob(name))
+                if len(matches) != 1:
+                    raise ValueError(f"Expected one source for {name}, found {matches}")
+                source = matches[0]
+            copy_source(source, engine / name)
         subprocess.run(["git", "apply", "--unidiff-zero", "--whitespace=nowarn",
-                        HERE / f"{label}.patch"], cwd=engine, check=True)
+                        HERE / "vision-order.patch", HERE / f"{label}.patch"], cwd=engine, check=True)
     for name, spec in bundle.items():
         (engine / "Shaders").mkdir(exist_ok=True)
-        shutil.copyfile(REPO / spec["path"], engine / "Shaders" / name)
+        copy_source(REPO / spec["path"], engine / "Shaders" / name)
     if versions:
         actual = {str(p.relative_to(engine)): sha(p) for p in engine.rglob("*") if p.is_file()}
         if actual != versions:

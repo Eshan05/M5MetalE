@@ -51,7 +51,14 @@ public final class LFM3VisionGPUModel {
                      uint tgid [[threadgroup_position_in_grid]]) {
         constexpr int m = 32, n = 64;
         const int K = int(Kc), N = int(Nc);
-        const uint tm = tgid % tilesM, tn = tgid / tilesM;
+        // Revisit a band of activation rows across output columns before
+        // advancing through a large image. Only the final band can be short.
+        constexpr uint bandRows = 32;
+        const uint bandSize = bandRows * (Nc / n);
+        const uint first = (tgid / bandSize) * bandRows;
+        const uint height = min(bandRows, tilesM - first);
+        const uint localTile = tgid % bandSize;
+        const uint tm = first + localTile % height, tn = localTile / height;
         auto a = tensor(A + tm * m * K, dextents<int, 2>{K, m}, array<int, 2>{1, K});
         auto b = tensor(B + tn * n * K, dextents<int, 2>{K, n}, array<int, 2>{1, K});
         auto c = tensor(C + tm * m * N + tn * n, dextents<int, 2>{n, m}, array<int, 2>{1, N});

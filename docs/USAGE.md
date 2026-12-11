@@ -235,3 +235,18 @@ swift run -c release metal-engine
 ```
 
 This separate executable runs GPU and CPU checks before kernel timings. The [evaluation guides](../evals/README.md) cover end-to-end outputs and quality checks.
+
+## Source layout
+
+The [runtime](../Sources/Runtime/) builds as `lfm3-check`, the Swift worker behind `./metal`. The [kernel benchmarks](../Sources/Benchmarks/) build as `metal-engine`. Both use the same [MetalEngine library](../Sources/MetalEngine/).
+
+| Library directory | Responsibility |
+|---|---|
+| [Models/LFM3](../Sources/MetalEngine/Models/LFM3/) | LFM3 text, vision, audio input and speech generation |
+| [Core/Metal](../Sources/MetalEngine/Core/Metal/) | Device, pipelines, buffers and command submission |
+| [Kernels](../Sources/MetalEngine/Kernels/) and [Shaders](../Sources/MetalEngine/Shaders/) | Swift compute helpers and the Metal sources compiled at runtime |
+| [Weights](../Sources/MetalEngine/Weights/) and [Tokenizers](../Sources/MetalEngine/Tokenizers/) | Ollama storage, safetensors mapping and the Omni tokenizer |
+| [Inference](../Sources/MetalEngine/Inference/) | Document answers, digit recognition and speech screening |
+| [Scheduling](../Sources/MetalEngine/Scheduling/) | Continuous batching of LFM3 generation sessions |
+
+The scheduler owns per-request decoder state. A model that returns embeddings can use the Metal context and compatible kernels directly without allocating a generation session.

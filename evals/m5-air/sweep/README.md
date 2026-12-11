@@ -22,7 +22,7 @@ From the checkout root, check the current implementation with eight seeded RGB t
 ```sh
 out=$(mktemp -d "$HOME/Dump/Scratch/metal-image-check.XXXXXXXX")
 swiftc -O -whole-module-optimization -swift-version 6 -package-name MetalEngine \
-  Sources/MetalEngine/VisionImage.swift evals/m5-air/sweep/CheckImage.swift -o "$out/check"
+  Sources/MetalEngine/Models/LFM3/Vision/VisionImage.swift evals/m5-air/sweep/CheckImage.swift -o "$out/check"
 "$out/check"
 ```
 

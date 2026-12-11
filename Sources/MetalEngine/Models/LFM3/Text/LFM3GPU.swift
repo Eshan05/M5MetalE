@@ -1029,7 +1029,7 @@ public final class LFM3GPUModel {
         try run("conv_chunk",
                 buffers: [(proj, 0), (history, 1), (kernel, 2), (gated, 3)],
                 constants: [(UInt32(tokens), 4), (UInt32(h), 5), (UInt32(config.convLCache), 6)],
-                threads: h)
+                threads: h * ((tokens + 7) / 8))
         if tensorPrefill {
             return try projectMPP(outProj, x: gated, tokens: tokens)
         }
@@ -1323,10 +1323,16 @@ public final class LFM3GPUModel {
 
     // MARK: - Ops
 
-    private var mppPipeline: MTLComputePipelineState?
-    private var wideMPPPipeline: MTLComputePipelineState?
+    private enum PrefillTile {
+        case standard, wide, deep
 
-    /// Fused NVFP4 projection with cooperative FP32 accumulation (BK=64).
+        var rows: Int { self == .standard ? 32 : 64 }
+        var blockK: Int { self == .deep ? 256 : 64 }
+    }
+
+    private var prefillPipelines: [PrefillTile: MTLComputePipelineState] = [:]
+
+    /// Fused NVFP4 projection with cooperative FP32 accumulation.
     private static let mppPrefillSource = """
     #include <metal_stdlib>
     #include <metal_tensor>
@@ -1356,7 +1362,7 @@ public final class LFM3GPUModel {
                            uint tid [[thread_position_in_threadgroup]],
                            uint tgsize [[threads_per_threadgroup]]) {
         constexpr int s = 32, M = QUERY_ROWS;
-        constexpr int bk = 64;
+        constexpr int bk = BLOCK_K;
         const int K = int(Kc), N = int(Nc);
         // SIMD groups in the threadgroup take distinct query rows and
         // cooperatively unpack one shared block of weights per K step.
@@ -1396,21 +1402,22 @@ public final class LFM3GPUModel {
     }
     """
 
-    private func mppPrefillPSO(wide: Bool) throws -> MTLComputePipelineState {
-        if let existing = wide ? wideMPPPipeline : mppPipeline { return existing }
+    private func mppPrefillPSO(_ tile: PrefillTile) throws -> MTLComputePipelineState {
+        if let existing = prefillPipelines[tile] { return existing }
         let options = MTLCompileOptions()
         if #available(macOS 26.0, *) {
             options.languageVersion = .version4_0
         } else {
             throw MetalEngineError.commandBufferFailed
         }
-        let source = "#define QUERY_ROWS \(wide ? 64 : 32)\n" + Self.mppPrefillSource
+        let source = "#define QUERY_ROWS \(tile.rows)\n#define BLOCK_K \(tile.blockK)\n"
+            + Self.mppPrefillSource
         let library = try ctx.device.makeLibrary(source: source, options: options)
         guard let fn = library.makeFunction(name: "proj_nvfp4") else {
             throw MetalEngineError.functionNotFound("proj_nvfp4")
         }
         let pso = try ctx.device.makeComputePipelineState(function: fn)
-        if wide { wideMPPPipeline = pso } else { mppPipeline = pso }
+        prefillPipelines[tile] = pso
         return pso
     }
 
@@ -1434,12 +1441,26 @@ public final class LFM3GPUModel {
         let mp = (tokens + 31) / 32 * 32
         // Reuse the unpacked weight tile for twice as many query rows on M5.
         // Only use complete 64-row tiles, preserving the existing 32-row padding.
-        let wide = mp.isMultiple(of: 64) && ctx.device.supportsFamily(.apple10)
-        // Share only complete tiles. All SIMD groups must reach both barriers,
-        // including when the last 32-row tile has zero-padded activations.
-        let simdGroups = wide && mp.isMultiple(of: 256) ? 4 : (wide && mp.isMultiple(of: 128) ? 2 : 1)
-        let rowTiles = mp / (wide ? 64 : 32) / simdGroups
-        let pso = try mppPrefillPSO(wide: wide)
+        let apple10 = ctx.device.supportsFamily(.apple10)
+        let wide = apple10 && mp.isMultiple(of: 64)
+        // Share weights only across complete tiles. Every SIMD group must
+        // reach both barriers, including the last group of a padded chunk.
+        let tile: PrefillTile
+        let simdGroups: Int
+        if wide && mp.isMultiple(of: 256) {
+            simdGroups = 4
+            // Amortize barriers over a deeper block when all loads fit.
+            tile = linear.cols.isMultiple(of: 256) ? .deep : .wide
+        } else {
+            tile = wide ? .wide : .standard
+            if wide && mp.isMultiple(of: 128) {
+                simdGroups = 2
+            } else {
+                simdGroups = apple10 && mp.isMultiple(of: 3 * tile.rows) ? 3 : 1
+            }
+        }
+        let rowTiles = mp / tile.rows / simdGroups
+        let pso = try mppPrefillPSO(tile)
         let w = linear.mppBuffers
         let y = try scratch(mp * linear.rows)
         try ctx.runGroups(

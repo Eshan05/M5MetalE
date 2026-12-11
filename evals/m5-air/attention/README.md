@@ -1,6 +1,6 @@
 # Share INT8 keys and values across query heads on the M5 Air
 
-This December 13, 2026 experiment changes a dispatch decision in [LFM3GPU.swift](../../../Sources/MetalEngine/LFM3GPU.swift). For 257 through 8,191 visible positions on Apple GPU family 10 with 16 query heads and four INT8 KV heads, each group now evaluates four queries. This uses the existing [grouped shader](../../../Sources/MetalEngine/Shaders/lfm3_gqa.metal). The 8,192+ path already shared all four. The 256-and-under path keeps the original dispatch because too few groups are available to keep the GPU busy in several short cases. The change preserves the tile sizes, accumulation order, cache representation and allocation. Only split attention changes. The long multi-token TensorOps prefill path is separate.
+This December 13, 2026 experiment changes a dispatch decision in [LFM3GPU.swift](../../../Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift). For 257 through 8,191 visible positions on Apple GPU family 10 with 16 query heads and four INT8 KV heads, each group now evaluates four queries. This uses the existing [grouped shader](../../../Sources/MetalEngine/Shaders/lfm3_gqa.metal). The 8,192+ path already shared all four. The 256-and-under path keeps the original dispatch because too few groups are available to keep the GPU busy in several short cases. The change preserves the tile sizes, accumulation order, cache representation and allocation. Only split attention changes. The long multi-token TensorOps prefill path is separate.
 
 ## Prepared replies
 
@@ -53,3 +53,22 @@ The separate quality screen uses [the archived prompt splits](../../long-context
 ```sh
 python3 -B evals/long-context/run.py score evals/m5-air/attention/precision.jsonl
 ```
+
+## Multimodal prefill parity
+
+[CheckPrefill.swift](CheckPrefill.swift) compares the current GPU kernels against the versions immediately before the prefill changes. Run it on an M5 with Metal 4 support. It needs no checkpoint. The reference patch is applied only in a temporary directory.
+
+```sh
+out=$(mktemp -d "$HOME/Dump/Scratch/check-prefill.XXXXXXXX")
+cp -R Sources/MetalEngine "$out/reference"
+patchfile="$PWD/evals/m5-air/historical/prefill.patch"
+(cd "$out/reference" && git apply --unidiff-zero "$patchfile")
+swiftc -O evals/m5-air/attention/CheckPrefill.swift -o "$out/check"
+"$out/check" "$out/reference" Sources/MetalEngine
+```
+
+- **Vision attention** visits neighboring query tiles for the same head and masks only a partial key tile. The test covers 1 through 8,160 patches with nonzero padding to detect leakage.
+- **Causal convolution** divides each channel into strips. Only the first strip uses the old history, and it is the only writer of new history. The check carries that state across thirteen successive chunks at two kernel lengths and compares both outputs and history after each dispatch.
+- **NVFP4 projections** use a deeper K block for four SIMD groups when the width divides evenly. Three groups can share weights on other complete tile sets. The check covers both group changes at the FFN widths and the narrower key/value projection.
+
+The check requires identical output bytes for these synthetic inputs. End-to-end checks still need the real checkpoint, processor and prompts.

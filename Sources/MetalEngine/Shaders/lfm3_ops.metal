@@ -774,9 +774,17 @@ kernel void conv_chunk(device const float *proj [[buffer(0)]],
                        constant uint &length [[buffer(4)]],
                        constant uint &channels [[buffer(5)]],
                        constant uint &kernelLen [[buffer(6)]],
-                       uint ch [[thread_position_in_grid]]) {
-    uint histLen = kernelLen - 1;
-    for (uint t = 0; t < length; ++t) {
+                       uint index [[thread_position_in_grid]],
+                       uint threads [[threads_per_grid]]) {
+    const uint histLen = kernelLen - 1;
+    const uint ch = index % channels;
+    const uint strips = threads / channels;
+    // Only the first strip reads history. It can update that channel's
+    // state after its own reads. All other strips depend on proj alone.
+    const uint span = max(histLen, (length + strips - 1) / strips);
+    const uint first = (index / channels) * span;
+    const uint end = min(length, first + span);
+    for (uint t = first; t < end; ++t) {
         float acc = 0.0f;
         for (uint k = 0; k < kernelLen; ++k) {
             float val;
@@ -791,6 +799,7 @@ kernel void conv_chunk(device const float *proj [[buffer(0)]],
         }
         out[t * channels + ch] = acc * proj[t * 3 * channels + channels + ch];
     }
+    if (first != 0) return;
     // history[j] = convInput[length - histLen + j], falling back to the old history.
     for (uint j = 0; j < histLen; ++j) {
         int idx = int(length) - int(histLen) + int(j);

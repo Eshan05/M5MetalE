@@ -1,0 +1,12 @@
+--- a/VisionGPU.swift
++++ b/VisionGPU.swift
+@@ -54,8 +54 @@
+-        // Revisit a band of activation rows across output columns before
+-        // advancing through a large image. Only the final band can be short.
+-        constexpr uint bandRows = 32;
+-        const uint bandSize = bandRows * (Nc / n);
+-        const uint first = (tgid / bandSize) * bandRows;
+-        const uint height = min(bandRows, tilesM - first);
+-        const uint localTile = tgid % bandSize;
+-        const uint tm = first + localTile % height, tn = localTile / height;
++        const uint tm = tgid % tilesM, tn = tgid / tilesM;

@@ -1,10 +1,42 @@
 # M5 Air performance notes
 
-The [project overview](../README.md#results-on-the-m5-air) uses the [December 14 benchmark suite](../evals/m5-air/rerun-2026-12-14/) for paired comparisons. The notes below document earlier measurements and how the kernels evolved.
+The [project overview](../README.md#results-on-the-m5-air) uses the [December 14 benchmark suite](../evals/m5-air/rerun-2026-12-14/) for Ollama comparisons and a separate [text benchmark](#text-generation-against-mlx-vlm) for MLX-VLM.
 
 [Rebuild the published report or collect new measurements](../evals/m5-air/repro/) with the pinned environment, benchmark inputs and archive checksums.
 
 The comparison uses the same local LFM3 Omni checkpoint and Ollama 0.40.19. Each row names its own workload. The measurements span several revisions. The CLI, streaming API and seven-case replay predate the normalization and grouped-attention changes below. Endurance results identify the layout tested. See the [sample records, commands and timing boundaries](../evals/m5-air/README.md).
+
+## Text generation against MLX-VLM
+
+[Per-request measurements](../evals/m5-air/mlx-vlm-text.csv) cover LFM3 Omni on a 24 GB M5 MacBook Air. MetalEngine used its default NVFP4 output head, INT8 full-attention cache and FP32 sliding cache. MLX-VLM 0.8.4 on MLX 0.32.5 used the same base checkpoint with its native BF16 head and cache.
+
+| Input | Replies per engine | Decode, MetalEngine / MLX-VLM | Median first token | Mean time for 128 tokens |
+|---|---:|---:|---:|---:|
+| Code and explanation, 29 and 34 tokens | 8 | 100.9 / 83.0 tok/s | 43 / 46 ms | 1.30 / 1.58 s |
+| Code review, 2,049 tokens | 4 | 109.7 / 82.2 tok/s | 622 / 874 ms | 1.79 / 2.43 s |
+| Code review, 32,585 tokens | 2 | 96.0 / 66.5 tok/s | 16.68 / 16.14 s | 18.00 / 18.06 s |
+
+The first two rows form the 12-reply comparison. With MetalEngine's original BF16 head, pooled decode reached 87.5 tok/s against 82.7 tok/s (+5.8%). With its default head, MetalEngine reached 103.7 tok/s (+25.3%). Four of 12 default replies matched MLX-VLM verbatim. This benchmark measures speed at a fixed output length. At 32K the extra time before MetalEngine's first token largely offset faster decoding.
+
+### Measurement
+
+Each engine ran alone with one 12-token warmup per fresh process. Four balanced blocks alternated prompt order for the standard suite. Two blocks reversed engine order for the long prompt. Each request used greedy decoding and a fresh prompt with no prefix reuse. The CSV includes the previous MetalEngine build as a separate control. Only rows labeled `MetalEngine` and `MLX-VLM` contribute to the README comparison.
+
+- **Decode** divides total tokens after the first by summed first-to-last token seconds. MetalEngine reports streaming rate through the CLI, converted back to seconds. MLX-VLM timestamps native generator yields.
+- **Response time** averages wall time around each adapter, including prompt processing and delivery. Median first-token timing uses the CLI stream and native generator respectively.
+- **Peak worker memory** takes the largest lifetime physical footprint reported by the [macOS sampler](../evals/m5-air/repro/collect.py) for each engine in the long runs, including warmup. GB are decimal. Percentages use unrounded measurements.
+
+### Prompts
+
+- `text-code` — Write a self-contained Python implementation of topological sorting with detailed comments and include four unit tests.
+- `text-explain` — Give a detailed explanation of why SIMD does not make every program faster, with three examples and counterexamples.
+- Both review prompts use the `code-review` entry in the [long-context cases](../evals/long-context/cases.json.gz). Set `excerpt` to the Python slice `promptText[184:6887]` for the standard case or `promptText[184:126658]` for the long case. Substitute it verbatim in the middle line below.
+
+```text
+Review the following code excerpt.
+{excerpt}
+Explain the control flow, enumerate at least eight edge cases and give detailed regression tests. Use concrete examples and include test code.
+```
 
 ## Streaming text over localhost
 

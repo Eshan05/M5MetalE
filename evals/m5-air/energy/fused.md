@@ -149,7 +149,7 @@ Pool 127 intervals per reply and group by start time. The best reply uses 127 di
 
 Select `./metal chat --four-rows`. The three choices are the default (0), `--paired-rows` (1) and `--four-rows` (4). The last two are mutually exclusive and require Apple GPU family 10. The same flags work on run, bench and serve. With the BF16 head, only the NVFP4 projections change. Timing here used the NVFP4 head.
 
-The release build uses the [projection dispatcher](../../../Sources/MetalEngine/LFM3GPU.swift) and the [generic SIMD kernel](../../../Sources/MetalEngine/Shaders/nvfp4_gemv.metal) specialized to four rows. The short comparisons switched layouts at runtime in an experimental binary. The CLI fixes one layout at model creation. For the 15-minute cached test use the [endurance commands](../README.md#long-context). The local experiment directory retains the comparison driver, per-token records, device counters and prototype code. The repository scorer verifies the compact records without that directory.
+The release build uses the [projection dispatcher](../../../Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift) and the [generic SIMD kernel](../../../Sources/MetalEngine/Shaders/nvfp4_gemv.metal) specialized to four rows. The short comparisons switched layouts at runtime in an experimental binary. The CLI fixes one layout at model creation. For the 15-minute cached test use the [endurance commands](../README.md#long-context). The local experiment directory retains the comparison driver, per-token records, device counters and prototype code. The repository scorer verifies the compact records without that directory.
 
 ### Compare shipped GPU projections
 

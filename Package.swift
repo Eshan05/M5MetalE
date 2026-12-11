@@ -12,11 +12,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "metal-engine",
-            dependencies: ["MetalEngine"]
+            dependencies: ["MetalEngine"],
+            path: "Sources/Benchmarks"
         ),
         .executableTarget(
             name: "lfm3-check",
-            dependencies: ["MetalEngine"]
+            dependencies: ["MetalEngine"],
+            path: "Sources/Runtime"
         ),
     ]
 )

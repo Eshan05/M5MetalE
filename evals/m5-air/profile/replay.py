@@ -28,7 +28,7 @@ def inputs():
 def build(tmp):
     shutil.copytree(ROOT / 'Sources/MetalEngine', tmp / 'Sources/MetalEngine')
     shutil.copy(ROOT / 'Package.swift', tmp)
-    for name in ('lfm3-check', 'metal-engine'):
+    for name in ('Runtime', 'Benchmarks'):
         stub = tmp / 'Sources' / name
         stub.mkdir()
         (stub / 'main.swift').write_text('// library-only diagnostic build\n')

@@ -96,18 +96,29 @@ for (label, tensorName) in [
     ("q_proj", "model.language_model.layers.2.self_attn.q_proj.weight"),
 ] {
     let m = try NVFP4Matrix.load(from: model, tensor: tensorName)
-    let x0 = try ctx.buffer((0..<m.cols).map { _ in rngNV.next() })!
-    let x1 = try ctx.buffer([Float](repeating: 0, count: m.cols))!
-    let y0 = try ctx.device.makeBuffer(length: m.rows * 4, options: .storageModeShared)!
-    let y1 = try ctx.device.makeBuffer(length: m.rows * 4, options: .storageModeShared)!
+    // Both buffers alternate as input and output. For a narrow projection
+    // (e.g. 512 x 2048 K), feed the next step the result padded with zeros.
+    let width = max(m.cols, m.rows)
+    var seed = [Float](repeating: 0, count: width)
+    for j in 0..<min(m.rows, m.cols) { seed[j] = rngNV.next() }
+    guard let x0 = ctx.buffer(seed),
+          let y0 = ctx.buffer([Float](repeating: 0, count: width)),
+          let weights = ctx.buffer(m.packed),
+          let scales = ctx.buffer(m.scales),
+          let globalScale = ctx.buffer([m.globalScale]) else {
+        throw MetalEngineError.commandBufferFailed
+    }
     let pso = try ctx.pipeline("gemv_nvfp4_tg", in: "nvfp4_gemv")
     let n = 100
     try ctx.beginBatch()
     for i in 0..<n {
         let (src, dst) = i % 2 == 0 ? (x0, y0) : (y0, x0)
-        let (src2, dst2) = i % 2 == 0 ? (x1, y1) : (y1, x1)
-        _ = try ctx.runGroups(pso, buffers: [(try ctx.buffer(m.packed)!, 0, 0), (try ctx.buffer(m.scales)!, 0, 1), (try ctx.buffer([m.globalScale])!, 0, 2), (src, 0, 3), (dst, 0, 4)], constants: [(UInt32(m.rows), 5), (UInt32(m.cols), 6)], groups: m.rows, threadsPerGroup: 128)
-        _ = src2; _ = dst2
+        _ = try ctx.runGroups(
+            pso,
+            buffers: [(weights, 0, 0), (scales, 0, 1), (globalScale, 0, 2), (src, 0, 3), (dst, 0, 4)],
+            constants: [(UInt32(m.rows), 5), (UInt32(m.cols), 6)],
+            groups: m.rows, threadsPerGroup: 128
+        )
     }
     let chainSeconds = try ctx.endBatch()
     print(String(format: "%@ chained: %.2f us/dispatch", label, chainSeconds / Double(n) * 1e6))
