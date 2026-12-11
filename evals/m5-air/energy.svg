@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 426" role="img" aria-labelledby="title desc">
+<title id="title">Energy per token and per answer on the M5 Air</title><desc id="desc">Stacked GPU, DRAM and CPU energy. Each total averages repeated requests.</desc>
+<style>
+text { font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #293342 }
+.bold { font-weight: 650 }
+.note { fill: #526071; font-size: 13px }
+.teal { color: #087f77 }
+.amber { color: #b06418 }
+.violet { color: #7562bf }
+.rule { stroke: #8995a3; stroke-opacity: .35 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #edf1f6 }
+  .note { fill: #b3bdc9 }
+  .teal { color: #47d5bf }
+  .amber { color: #f6b566 }
+  .violet { color: #b7a1ff }
+}
+</style>
+<text x="632" y="21" class="note" text-anchor="end">Lower is better</text>
+<rect x="8" y="10" width="12" height="12" rx="3" fill="#3278ed"/>
+<text x="27" y="21" class="bold" text-anchor="start">GPU</text>
+<rect x="82" y="10" width="12" height="12" rx="3" fill="#17b9ad"/>
+<text x="101" y="21" class="bold" text-anchor="start">DRAM</text>
+<rect x="168" y="10" width="12" height="12" rx="3" fill="#f6bc25"/>
+<text x="187" y="21" class="bold" text-anchor="start">CPU</text>
+<path d="M8 35H632" class="rule"/>
+<text x="8" y="58" class="bold" text-anchor="start">Text · millijoules per output token</text>
+<text x="8" y="84" class="" text-anchor="start">MetalEngine</text>
+<rect x="123.00" y="71" width="212.24" height="16" fill="#3278ed"><title>GPU · 116.83</title></rect>
+<rect x="335.24" y="71" width="77.12" height="16" fill="#17b9ad"><title>DRAM · 42.45</title></rect>
+<rect x="412.36" y="71" width="20.80" height="16" fill="#f6bc25"><title>CPU · 11.45</title></rect>
+<text x="632" y="84" class="bold" text-anchor="end">170.73</text>
+<text x="8" y="111" class="" text-anchor="start">MLX-VLM</text>
+<rect x="123.00" y="98" width="194.24" height="16" fill="#3278ed"><title>GPU · 106.92</title></rect>
+<rect x="317.24" y="98" width="112.78" height="16" fill="#17b9ad"><title>DRAM · 62.08</title></rect>
+<rect x="430.02" y="98" width="59.74" height="16" fill="#f6bc25"><title>CPU · 32.88</title></rect>
+<text x="632" y="111" class="bold" text-anchor="end">201.88</text>
+<text x="8" y="138" class="" text-anchor="start">Ollama</text>
+<rect x="123.00" y="125" width="253.05" height="16" fill="#3278ed"><title>GPU · 139.29</title></rect>
+<rect x="376.05" y="125" width="109.14" height="16" fill="#17b9ad"><title>DRAM · 60.08</title></rect>
+<rect x="485.19" y="125" width="62.81" height="16" fill="#f6bc25"><title>CPU · 34.58</title></rect>
+<text x="632" y="138" class="bold" text-anchor="end">233.95</text>
+<path d="M8 156H632" class="rule"/>
+<text x="8" y="179" class="bold" text-anchor="start">Image · joules per answer</text>
+<text x="8" y="205" class="" text-anchor="start">MetalEngine</text>
+<rect x="123.00" y="192" width="123.11" height="16" fill="#3278ed"><title>GPU · 11.86</title></rect>
+<rect x="246.11" y="192" width="21.42" height="16" fill="#17b9ad"><title>DRAM · 2.06</title></rect>
+<rect x="267.52" y="192" width="14.13" height="16" fill="#f6bc25"><title>CPU · 1.36</title></rect>
+<text x="632" y="205" class="bold" text-anchor="end">15.28</text>
+<text x="8" y="232" class="" text-anchor="start">MLX-VLM</text>
+<rect x="123.00" y="219" width="120.17" height="16" fill="#3278ed"><title>GPU · 11.58</title></rect>
+<rect x="243.17" y="219" width="32.61" height="16" fill="#17b9ad"><title>DRAM · 3.14</title></rect>
+<rect x="275.78" y="219" width="11.56" height="16" fill="#f6bc25"><title>CPU · 1.11</title></rect>
+<text x="632" y="232" class="bold" text-anchor="end">15.83</text>
+<text x="8" y="259" class="" text-anchor="start">Ollama</text>
+<rect x="123.00" y="246" width="264.67" height="16" fill="#3278ed"><title>GPU · 25.50</title></rect>
+<rect x="387.67" y="246" width="29.10" height="16" fill="#17b9ad"><title>DRAM · 2.80</title></rect>
+<rect x="416.77" y="246" width="36.98" height="16" fill="#f6bc25"><title>CPU · 3.56</title></rect>
+<text x="632" y="259" class="bold" text-anchor="end">31.86</text>
+<path d="M8 277H632" class="rule"/>
+<text x="8" y="300" class="bold" text-anchor="start">Spoken question + image · joules per answer</text>
+<text x="8" y="326" class="" text-anchor="start">MetalEngine</text>
+<rect x="123.00" y="313" width="147.54" height="16" fill="#3278ed"><title>GPU · 14.21</title></rect>
+<rect x="270.54" y="313" width="27.04" height="16" fill="#17b9ad"><title>DRAM · 2.61</title></rect>
+<rect x="297.59" y="313" width="29.30" height="16" fill="#f6bc25"><title>CPU · 2.82</title></rect>
+<text x="632" y="326" class="bold" text-anchor="end">19.64</text>
+<text x="8" y="353" class="" text-anchor="start">MLX-VLM</text>
+<rect x="123.00" y="340" width="151.62" height="16" fill="#3278ed"><title>GPU · 14.61</title></rect>
+<rect x="274.62" y="340" width="42.44" height="16" fill="#17b9ad"><title>DRAM · 4.09</title></rect>
+<rect x="317.06" y="340" width="20.28" height="16" fill="#f6bc25"><title>CPU · 1.95</title></rect>
+<text x="632" y="353" class="bold" text-anchor="end">20.65</text>
+<text x="8" y="380" class="" text-anchor="start">Ollama</text>
+<rect x="123.00" y="367" width="336.75" height="16" fill="#3278ed"><title>GPU · 32.44</title></rect>
+<rect x="459.75" y="367" width="38.00" height="16" fill="#17b9ad"><title>DRAM · 3.66</title></rect>
+<rect x="497.75" y="367" width="45.46" height="16" fill="#f6bc25"><title>CPU · 4.38</title></rect>
+<text x="632" y="380" class="bold" text-anchor="end">40.48</text>
+<text x="8" y="414" class="note" text-anchor="start">M5 Air · Device-wide energy estimates for warm requests, including prompt processing.</text>
+</svg>

@@ -1,5 +1,6 @@
 """Regenerate the README charts from the checked-in M5 measurements."""
 import argparse
+import csv
 import json
 from statistics import mean
 from xml.sax.saxutils import escape
@@ -56,6 +57,46 @@ def bars(x, y, width, limit, values, fmt):
 def comparison(title):
     return [label(8, 21, title, "bold"), legend(411, 21, "teal", "MetalEngine"),
             legend(548, 21, "amber", "Ollama")]
+
+
+def energy():
+    title = "Energy per token and per answer on the M5 Air"
+    parts = [("GPU", "#3278ed"), ("DRAM", "#17b9ad"), ("CPU", "#f6bc25")]
+    chart = [label(632, 21, "Lower is better", "note", "end")]
+    for x, (name, color) in zip((8, 82, 168), parts, strict=True):
+        chart.append(f'<rect x="{x}" y="10" width="12" height="12" rx="3" fill="{color}"/>')
+        chart.append(label(x+19, 21, name, "bold"))
+    with (HERE / "energy/text.csv").open() as f:
+        text = list(csv.DictReader(f))
+    with (HERE / "energy/media.csv").open() as f:
+        media = list(csv.DictReader(f))
+    groups = [
+        ("Text · millijoules per output token", text, 240),
+        ("Image · joules per answer", [r for r in media if r["case"] in ("shapes1024", "screen-highlight")], 42),
+        ("Spoken question + image · joules per answer", [r for r in media if r["case"] in ("mixed-amount", "spoken-jpeg")], 42),
+    ]
+    for index, (heading, rows, limit) in enumerate(groups):
+        y = 35 + 121*index
+        chart.extend([f'<path d="M8 {y}H632" class="rule"/>', label(8, y+23, heading, "bold")])
+        for i, (key, name) in enumerate([("M", "MetalEngine"), ("V", "MLX-VLM"), ("O", "Ollama")]):
+            samples = [r for r in rows if r["engine"] == key]
+            if len(samples) != (24 if index == 0 else 12):
+                raise ValueError(f"Missing or extra {name} measurements for {heading}")
+            divisor = sum(int(r["output_tokens"]) for r in samples) if index == 0 else 1000*len(samples)
+            top = y + 36 + 27*i
+            chart.append(label(8, top+13, name))
+            total = 0
+            for part, color in parts:
+                value = sum(float(r[f"{part.lower()}_mJ"]) for r in samples) / divisor
+                if not 0 < value <= limit-total:
+                    raise ValueError(f"Invalid {part} segment for {name}")
+                x = 123 + 436*total/limit
+                chart.append(f'<rect x="{x:.2f}" y="{top}" width="{436*value/limit:.2f}" '
+                             f'height="16" fill="{color}"><title>{part} · {value:.2f}</title></rect>')
+                total += value
+            chart.append(label(632, top+13, f"{total:.2f}", "bold", "end"))
+    chart.append(label(8, 414, "M5 Air · Device-wide energy estimates for warm requests, including prompt processing.", "note"))
+    return svg(title, "Stacked GPU, DRAM and CPU energy. Each total averages repeated requests.", 426, chart)
 
 
 def batch():
@@ -144,7 +185,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Fail if a chart needs regeneration")
     args = parser.parse_args()
-    for filename, draw in [("batch.svg", batch), ("media.svg", media),
+    for filename, draw in [("energy.svg", energy), ("batch.svg", batch), ("media.svg", media),
                            ("speech.svg", speech), ("four-row-replays.svg", sustained)]:
         path = HERE / filename
         content = draw().encode()

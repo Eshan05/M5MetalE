@@ -1,6 +1,8 @@
 # MetalEngine
 
-**Local multimodal inference for LFM3 Omni on Apple Silicon.** MetalEngine runs text, vision and speech in Swift with custom Metal kernels tuned for the M5. It reads weights directly from your Ollama model store and runs without an Ollama server.
+**Fastest and most efficient local multimodal inference for LFM3 Omni in our M5 Air benchmarks.** MetalEngine beat both Ollama and MLX-VLM on average response time and peak memory.
+
+MetalEngine runs text, vision and speech on Apple Silicon in Swift with custom Metal kernels tuned for the M5. It reads weights directly from your Ollama model store and runs without an Ollama server.
 
 On a **24 GB M5 MacBook Air**, MetalEngine delivered **115.5 tokens/s** in the CLI, **333.8 tokens/s** across four simultaneous requests and **92.7 tokens/s** over 15 minutes of cached 32K decoding.
 
@@ -56,6 +58,14 @@ swift build -c release --product lfm3-check
 ## Results on the M5 Air
 
 [Benchmark data](evals/m5-air/) · [Model digest](evals/long-context/manifest.json) · [Measurement methods](docs/PERFORMANCE.md) · [GPU profile](evals/m5-air/profile/)
+
+### Energy efficiency
+
+Across 24 warm text requests per engine, MetalEngine used **27.0% less energy per output token than Ollama** and **15.4% less than MLX-VLM**, including prompt processing.
+
+![Estimated GPU, DRAM and CPU energy on the M5 Air. MetalEngine, MLX-VLM and Ollama used 170.73, 201.88 and 233.95 mJ per text token, 15.28, 15.83 and 31.86 J per image answer, and 19.64, 20.65 and 40.48 J per spoken question with an image.](evals/m5-air/energy.svg)
+
+[Energy measurements and methodology](evals/m5-air/README.md#energy-per-token-and-per-answer)
 
 ### Streaming text over localhost
 
@@ -135,3 +145,7 @@ Each column represents a separate session. Wattage is the [measured device-wide 
 - **[Speech synthesis](docs/USAGE.md#speech-generation)** overlaps Metal inference for the next frame with CPU synthesis of the current waveform.
 
 [Engine source](Sources/MetalEngine/) · [Source layout](docs/USAGE.md#source-layout) · [Kernel self-check](docs/USAGE.md#kernel-self-check) · [Evaluation suite](evals/README.md) · [Reproduce the benchmarks](evals/m5-air/historical/)
+
+## License
+
+MetalEngine is licensed under the [Apache License 2.0](LICENSE). Model weights and third-party materials retain their own licenses, including the [Python source used in the long-context evaluations](evals/long-context/PYTHON-LICENSE.txt).

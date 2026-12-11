@@ -29,9 +29,19 @@ python3 -B evals/long-context/run.py score evals/m5-air/prepared.jsonl evals/lon
 python3 -B evals/opencode/verify.py -v
 ```
 
-Run [charts.py](charts.py) without `--check` to regenerate the four project README charts. The batch and speech charts use the [release summary](rerun-2026-12-14/summary.json). The media chart uses the [paired input records](rerun-2026-12-14/media.jsonl). The four-row chart also uses the nominal and warm start endurance records. The [historical report rebuild](repro/) covers the earlier endurance charts.
+Run [charts.py](charts.py) without `--check` to regenerate the project README charts. The energy chart uses the [component measurements](#energy-per-token-and-per-answer). The batch and speech charts use the [release summary](rerun-2026-12-14/summary.json). The media chart uses the [paired input records](rerun-2026-12-14/media.jsonl). The four-row chart also uses the nominal and warm start endurance records. The [historical report rebuild](repro/) covers the earlier endurance charts.
 
 The last command runs live worker and CLI tests. The scorer checks four short answers and required facts in three longer replies. It cannot certify all claims in a response. The fiction reply, for example, passes the required facts but introduces an unsupported literary attribution.
+
+## Energy per token and per answer
+
+The [energy chart](energy.svg) uses the [text](energy/text.csv) and [media](energy/media.csv) measurements. Each engine ran alone on AC power with Low Power Mode off. Each block started a fresh worker per engine, excluded a separate warmup and used the same prompt order across engines. Engine order varied across blocks.
+
+- **M** is MetalEngine with its default NVFP4 output head for text and BF16 head for media. **V** is MLX-VLM 0.8.4 on MLX 0.32.5. **O** is Ollama 0.40.19. **H** is a separate MetalEngine BF16 text control, excluded from the chart. All used the same LFM3 Omni checkpoint.
+- **Text** covers eight blocks of three [prompts](../../docs/PERFORMANCE.md#prompts) with 29, 34 and 2,049 input tokens. Divide each component's summed millijoules by 3,072 generated tokens per engine. Each reply reached 128 tokens. MetalEngine used less combined energy in all eight blocks against both engines. MLX-VLM used less GPU energy alone.
+- **Media** covers six blocks of two image tasks and two encodings of the same spoken invoice question. Divide summed millijoules by 1,000 and by 12 replies per engine per category. All 72 responses passed the answer checks. MetalEngine used less combined energy than Ollama in six of six blocks and less than MLX-VLM in four of six. The small media differences against MLX-VLM were within run-to-run variation.
+
+The [macOS IOReport counters](repro/counters.py) estimate device-wide energy during the full request, including prompt processing. The chart sums GPU, DRAM and CPU once each. The duplicate GPU counter is a cross-check. Other processes can contribute. These measurements exclude model loading and do not measure battery drain or wall power.
 
 ## New release measurements
 
