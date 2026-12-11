@@ -5,3 +5,5 @@ ref/*.bin
 ref/*.txt
 ref/*.npz
 ref/*.json
+__pycache__/
+ref/*.log

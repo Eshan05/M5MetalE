@@ -1,0 +1,12 @@
+incident-handoff f16 median 81.47, range 79.57–82.09 relative median 1.224x worst relative 1.195x
+incident-handoff q8 median 93.59, range 91.72–93.66 relative median 1.406x worst relative 1.378x
+code-review f16 median 78.17, range 76.30–79.17 relative median 1.157x worst relative 1.129x
+code-review q8 median 93.36, range 92.69–93.60 relative median 1.382x worst relative 1.372x
+fiction-analysis f16 median 78.27, range 74.50–82.27 relative median 1.195x worst relative 1.137x
+fiction-analysis q8 median 93.35, range 92.64–93.44 relative median 1.425x worst relative 1.414x
+Unique quality cases by engine
+ollama 3 / 7 (('incident-handoff', True), ('code-review', False), ('fiction-analysis', True), ('cross-document-join', True), ('superseded-decision', False), ('missing-evidence', False), ('mid-window-format', False))
+q8 3 / 7 (('incident-handoff', True), ('code-review', False), ('fiction-analysis', True), ('cross-document-join', True), ('superseded-decision', False), ('missing-evidence', False), ('mid-window-format', False))
+f16 3 / 7 (('incident-handoff', True), ('code-review', False), ('fiction-analysis', True), ('cross-document-join', True), ('superseded-decision', False), ('missing-evidence', False), ('mid-window-format', False))
+INT8 quality differs from FP16 on: []
+INT8 passed all exact-32K throughput gates

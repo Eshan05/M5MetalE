@@ -1,0 +1,6 @@
+{
+  "family": "archive-32k",
+  "mode": "long-context",
+  "cache": "q8",
+  "archive": "../long-context/cases.json.gz"
+}

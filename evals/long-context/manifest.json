@@ -1,0 +1,21 @@
+{
+  "model": "lfm3-omni:latest",
+  "checkpointTokenizerSHA256": "41927bd314d17d7d7fadb44e10cd0919f7b71528d7741596d8cbd15c6945ec44",
+  "fixtureSHA256": "0ce5dc7fcaff5bb2303f6cbaaf73ca6f7c45c4a431db569b30cd1f3d3b50b741",
+  "seed": 940253,
+  "inputSources": [
+    "https://www.gutenberg.org/ebooks/35",
+    "https://www.gutenberg.org/ebooks/1661",
+    "Python 3.12.16 standard library",
+    "generated archival logs"
+  ],
+  "machine": "MacBook Air M5, 24 GB unified memory, macOS 26.6",
+  "ollama": "0.40.19",
+  "outTokensThroughput": 128,
+  "nativeCacheFormats": [
+    "float16",
+    "int8"
+  ],
+  "nativeOutputHead": "NVFP4",
+  "checkpointManifestSHA256": "ad6befc33bd02140bc375d5fc31689aea2feb7c1fd0589e2ae4e57a8e216c118"
+}
