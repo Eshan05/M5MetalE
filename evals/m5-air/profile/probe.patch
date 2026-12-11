@@ -1,0 +1,115 @@
+--- Sources/MetalEngine/MetalContext.swift
++++ Sources/MetalEngine/MetalContext.swift
+@@ -84,6 +84,7 @@
+             throw MetalEngineError.functionNotFound(function)
+         }
+         let pso = try device.makeComputePipelineState(function: fn)
++        names[ObjectIdentifier(pso)] = function
+         pipelines[key] = pso
+         return pso
+     }
+@@ -264,6 +265,47 @@
+         batchCommandBuffer = nil
+     }
+ 
++    struct Sample: Codable {
++        var step, layer, threads: Int
++        var label: String
++        var rows, cols: UInt32
++    }
++    var traceBuffer: MTLCounterSampleBuffer?
++    var names = [ObjectIdentifier: String]()
++    var samples = [Sample]()
++    var traceMode = "plain"
++    var traceStep = -1
++    var traceLayer = -1
++    var traceTarget = -1
++    var traceActive = false
++    var traceOffset = 0
++    func startToken() {
++        traceStep += 1
++        traceLayer = -1
++        traceActive = false
++        traceTarget = traceMode == "plain" ? -1 : (traceStep * 7 + traceOffset) % 25
++    }
++    func setupTrace() throws {
++        let config = MTLCounterSampleBufferDescriptor()
++        config.counterSet = device.counterSets!.first { $0.name == "timestamp" }!
++        config.sampleCount = 4096
++        config.storageMode = .shared
++        traceBuffer = try device.makeCounterSampleBuffer(descriptor: config)
++    }
++    func traceResults() throws -> [Double] {
++        if samples.isEmpty {return []}
++        let count = 2*samples.count
++        let data = try traceBuffer!.resolveCounterRange(0..<count)!
++        return data.withUnsafeBytes { raw in
++            let times = raw.bindMemory(to: UInt64.self)
++            precondition(times.count == count)
++            return samples.indices.map { i in
++                let a = times[2*i], b = times[2*i+1]
++                guard a > 0, b > a, b != UInt64.max else { return -1.0 }
++                return Double(b-a)/1000
++            }
++        }
++    }
+     private var batchEncoder: MTLComputeCommandEncoder?
+     private var batchCommandBuffer: MTLCommandBuffer?
+ 
+@@ -276,6 +318,27 @@
+         repeats: Int,
+         threadgroupCount: Int? = nil
+     ) throws -> Double {
++        if traceTarget >= 0, let cb = batchCommandBuffer, let prev = batchEncoder {
++            let measure = traceLayer == traceTarget
++            if measure && (!traceActive || traceMode == "split") {
++                prev.endEncoding()
++                let d = MTLComputePassDescriptor()
++                let a = d.sampleBufferAttachments[0]!
++                a.sampleBuffer = traceBuffer!
++                a.startOfEncoderSampleIndex = 2*samples.count
++                a.endOfEncoderSampleIndex = 2*samples.count + 1
++                precondition(a.endOfEncoderSampleIndex < 4096)
++                let fn = names[ObjectIdentifier(pso)] ?? "other"
++                samples.append(Sample(step:traceStep,layer:traceLayer,threads:groupSize.width,
++                    label:traceMode == "split" ? fn : "whole",
++                    rows:constants.first?.value ?? 0, cols:constants.dropFirst().first?.value ?? 0))
++                batchEncoder = cb.makeComputeCommandEncoder(descriptor:d)!
++            } else if traceActive && !measure {
++                prev.endEncoding()
++                batchEncoder = cb.makeComputeCommandEncoder()!
++            }
++            traceActive = measure
++        }
+         if let enc = batchEncoder {
+             try encodeOps(
+                 pso, buffers: buffers, constants: constants,
+--- Sources/MetalEngine/LFM3GPU.swift
++++ Sources/MetalEngine/LFM3GPU.swift
+@@ -1820,6 +1820,7 @@
+         let h = config.hiddenSize
+         poolIndex = 0
+         let hidden = try scratch(h)
++        ctx.startToken()
+         try ctx.beginBatch()
+         try ctx.run(ctx.pipeline("embed_lookup", in: "lfm3_ops"),
+                     buffers: [(embedding, embeddingOffset, 0), (input, 0, 1), (hidden, 0, 2)],
+@@ -1829,15 +1830,18 @@
+         let norm = try scratch(h)
+         let fuse = h == 2048 && ctx.device.supportsFamily(.apple10) && !layers.isEmpty
+             && layers.allSatisfy { $0.postFFNNorm != nil }
++        ctx.traceLayer = 0
+         if fuse {
+             try rmsRows(x: hidden, w: layers[0].operatorNorm, out: norm, rows: 1, n: h)
+         }
+         for (i, layer) in layers.enumerated() {
++            ctx.traceLayer = i
+             poolIndex = fuse ? 2 : 1
+             try apply(layer, index: i, hidden: hidden, tokens: 1, dump: nil, session: session, prepared: true,
+                       preparedNorm: fuse ? norm : nil)
+         }
+         poolIndex = 2
++        ctx.traceLayer = layers.count
+         if !fuse {
+             try rmsRows(x: hidden, w: embeddingNormBuffer, out: norm, rows: 1, n: h)
+         }

@@ -1,0 +1,16 @@
+{"task":"lookup","block":0,"arm":"metal","seconds":1.11,"passed":true,"tools":["read"]}
+{"task":"follow","block":0,"arm":"metal","seconds":1.594,"passed":true,"tools":["read","read"]}
+{"task":"absent","block":0,"arm":"metal","seconds":0.858,"passed":true,"tools":["read"]}
+{"task":"edit","block":0,"arm":"metal","seconds":1.836,"passed":true,"tools":["read","edit"]}
+{"task":"lookup","block":1,"arm":"ollama","seconds":0.91,"passed":true,"tools":["read"]}
+{"task":"follow","block":1,"arm":"ollama","seconds":1.872,"passed":true,"tools":["read","read"]}
+{"task":"absent","block":1,"arm":"ollama","seconds":0.707,"passed":true,"tools":["read"]}
+{"task":"edit","block":1,"arm":"ollama","seconds":2.324,"passed":true,"tools":["read","edit"]}
+{"task":"edit","block":2,"arm":"ollama","seconds":2.347,"passed":true,"tools":["read","edit"]}
+{"task":"absent","block":2,"arm":"ollama","seconds":0.894,"passed":true,"tools":["read"]}
+{"task":"follow","block":2,"arm":"ollama","seconds":1.688,"passed":true,"tools":["read","read"]}
+{"task":"lookup","block":2,"arm":"ollama","seconds":0.897,"passed":true,"tools":["read"]}
+{"task":"edit","block":3,"arm":"metal","seconds":1.857,"passed":true,"tools":["read","edit"]}
+{"task":"absent","block":3,"arm":"metal","seconds":0.846,"passed":true,"tools":["read"]}
+{"task":"follow","block":3,"arm":"metal","seconds":1.608,"passed":true,"tools":["read","read"]}
+{"task":"lookup","block":3,"arm":"metal","seconds":1.13,"passed":true,"tools":["read"]}
