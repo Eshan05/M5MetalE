@@ -29,6 +29,10 @@ cd "$out"
 date
 pmset -g batt
 pmset -g | awk '/powermode/'
-./sustained 900 soak.jsonl "$@"
+if [[ ${M5_COUNTERS:-0} == 1 ]]; then
+    python3 -B "$root/evals/m5-air/repro/counters.py" "$@"
+else
+    ./sustained 900 soak.jsonl "$@"
+fi
 date
 pmset -g batt

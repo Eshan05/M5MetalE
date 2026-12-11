@@ -85,14 +85,14 @@ def run_native(cache, cases, output, repeats):
 
 
 @contextmanager
-def ollama_server(log):
+def ollama_server(log, parallel=1):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         address = f"127.0.0.1:{listener.getsockname()[1]}"
     with log.open("w") as stream:
         host = subprocess.Popen(["ollama", "serve"], stdout=stream, stderr=stream, start_new_session=True,
                                 env={**os.environ, "OLLAMA_HOST":address, "OLLAMA_NO_CLOUD":"1",
-                                     "OLLAMA_NUM_PARALLEL":"1", "OLLAMA_DEBUG":"1"})
+                                     "OLLAMA_NUM_PARALLEL":str(parallel), "OLLAMA_DEBUG":"1"})
         try:
             base = "http://" + address
             for _ in range(100):

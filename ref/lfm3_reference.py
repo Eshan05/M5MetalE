@@ -12,7 +12,7 @@ import sys
 import mlx.core as mx
 import numpy as np
 
-MODELS = os.path.expanduser("~/.ollama/models")
+MODELS = os.path.expanduser(os.environ.get("OLLAMA_MODELS") or "~/.ollama/models")
 MANIFEST = f"{MODELS}/manifests/registry.ollama.ai/library/lfm3-omni/latest"
 BLOBS = f"{MODELS}/blobs"
 PREFIX = "model.language_model"

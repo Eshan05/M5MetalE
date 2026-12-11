@@ -1,0 +1,152 @@
+{
+  "shapes1024.png": {
+    "bytes": 54014,
+    "sha256": "93b1ed03169698a9cc696728b03477dbeb1e451ec112e6fad639a9b13b006444",
+    "archive": false
+  },
+  "code768.png": {
+    "bytes": 5791,
+    "sha256": "bbd7b323f74db9fc5950975f824a832242535cca51339635c97aa60d00a911c0",
+    "archive": false
+  },
+  "screen1080.png": {
+    "bytes": 124031,
+    "sha256": "6350692ed77162b7af2b7f9edab088611c63ca5c9e400dea0373b71ae3284667",
+    "archive": false
+  },
+  "earth-nasa.jpg": {
+    "bytes": 1915552,
+    "sha256": "cb4c3d2da98ee72130ebfd2ea472fc84ede6726002c2a8c9cabd86e4deea9f0f",
+    "archive": true
+  },
+  "spoken-amount.wav": {
+    "bytes": 145722,
+    "sha256": "4418b0d0ac2618cb9f93ded6a5b04490b044ed986a5ce4923e9995d4c899b625",
+    "archive": false
+  },
+  "invoice.png": {
+    "bytes": 132398,
+    "sha256": "c2d56bbb0555007ff97be7992b15f5607bab6fab2b35fdc87ac067b9472faaa1",
+    "archive": false
+  },
+  "invoice-q38.jpg": {
+    "bytes": 84217,
+    "sha256": "e471f2ee2bd9f4fd51766bf63ba62ba8f18eecf405cf448f755431d43aea72b2",
+    "archive": false
+  },
+  "fox396.wav": {
+    "bytes": 126764,
+    "sha256": "324a7a0816a330bf8c5e3a4a0dec96bf80ad108ea8eda426f29d03d906cdb50a",
+    "archive": false
+  },
+  "chartqa-0250.png": {
+    "bytes": 29001,
+    "sha256": "1a1f9d539677ad85d32302d133b454951d5687e87bb2af82f0ca8b0773cf9321",
+    "archive": true
+  },
+  "invoice-768.png": {
+    "bytes": 57469,
+    "sha256": "50479625ae62ed5653846035d5f9db20ad23b383c401e53aa54b1e5b423a97c5",
+    "archive": false
+  },
+  "shipments.png": {
+    "bytes": 72713,
+    "sha256": "9e976aff42d06d4842efe3429a803db1f5f112bcf863ec7335e714cd8308e42c",
+    "archive": false
+  },
+  "spoken-distractor.wav": {
+    "bytes": 261064,
+    "sha256": "55029b646881c95904af7fa66755bb654170ed3e2e8f4d38b64460e361e35c12",
+    "archive": false
+  },
+  "negation.wav": {
+    "bytes": 125692,
+    "sha256": "f1056a4c7d8ee19a189d18971699be1edcef244d4fcae137879ff7213d5c755d",
+    "archive": false
+  },
+  "quiet.wav": {
+    "bytes": 92504,
+    "sha256": "d7ad84fa4129270f53110813560bf51907f52fffe634a76a80950644a6e221b7",
+    "archive": false
+  },
+  "gapped.wav": {
+    "bytes": 265190,
+    "sha256": "c9903e5458eb6379f84399a6986e90ca9ccb95a32a9c2a190689c78f83b48879",
+    "archive": false
+  },
+  "silence.wav": {
+    "bytes": 128044,
+    "sha256": "f751fd7094be088dc785125e4a1a0222a17c2bd20469aa31728ca5e515ed5809",
+    "archive": false
+  },
+  "noise.wav": {
+    "bytes": 128044,
+    "sha256": "3cc8df01a32b6dffdcf482baf869ccd2594d8806727433dc912cad4a120f6958",
+    "archive": false
+  },
+  "music.wav": {
+    "bytes": 128044,
+    "sha256": "8058fe3fc77da3421bb5d7910a44602ec1c70c3648412f22c8965c7fcb01c44c",
+    "archive": false
+  },
+  "chartqa-0000.png": {
+    "bytes": 43928,
+    "sha256": "b3e669137984fe0dbcec29355262e1c39286466f771d4689cf42c73126507950",
+    "archive": true
+  },
+  "chartqa-0500.png": {
+    "bytes": 46834,
+    "sha256": "78e2da576383889dc088f1d728772cc0162b63c79742bb0ab4dc2330aa218649",
+    "archive": true
+  },
+  "chartqa-0750.png": {
+    "bytes": 45223,
+    "sha256": "c07344ed9f04564ea5a94a7b54d22e8b3f2bfd9fb543fb757b85a111369f0386",
+    "archive": true
+  },
+  "chartqa-1000.png": {
+    "bytes": 44489,
+    "sha256": "b140dd8425a323c6278dde1fcf6a61980ad4620e8767ee7da67f40293d360b4e",
+    "archive": true
+  },
+  "chartqa-1249.png": {
+    "bytes": 37546,
+    "sha256": "ba386024d33bf8676a7b3455e04f7c1a414b56e3d7533e845f2ef78d48a08b5f",
+    "archive": true
+  },
+  "ask-count.wav": {
+    "bytes": 97244,
+    "sha256": "9fdddd1eb43157d1f1761a9bbe674d4685043c58ba33e7cbbe9d4001ba1f0223",
+    "archive": false
+  },
+  "shapes-512.png": {
+    "bytes": 61282,
+    "sha256": "ed14a7072d76d77382d343477f0bfedc4fc0a2e99ba3850addce9825ed15042a",
+    "archive": false
+  },
+  "ask-earth.wav": {
+    "bytes": 125282,
+    "sha256": "5d35e2c6cbb95123a10f7148ba80317bee2ec84b1b87fc16b92688420704c869",
+    "archive": false
+  },
+  "earth-512.png": {
+    "bytes": 409913,
+    "sha256": "e8a0b9f322fcb6cfa7630b3964639323ca27479b1e3a253dc6becf8bf2006230",
+    "archive": true
+  },
+  "ask-code.wav": {
+    "bytes": 93116,
+    "sha256": "6c72faf9565c3a7d574b95f82d1d364d5ec502e5840b68984bb353a9056f5a77",
+    "archive": false
+  },
+  "red-blue.mp4": {
+    "bytes": 7136,
+    "sha256": "cbd8efd462b8afcf851cbc84e31be6e26984e4be541886f91d0ad2eb35952619",
+    "archive": false
+  },
+  "blue-red.mp4": {
+    "bytes": 7067,
+    "sha256": "b3c4719b3d4055338edfb151ad1e24fe477fddccbb6c5c3628a917647bb7cae6",
+    "archive": false
+  }
+}

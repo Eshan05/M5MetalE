@@ -1,0 +1,26 @@
+[
+  {
+    "prompt": "Answer the spoken question about the image.",
+    "wave": "ask-count.wav",
+    "image": "shapes-512.png",
+    "limit": 24
+  },
+  {
+    "prompt": "Answer the spoken question about the image.",
+    "wave": "ask-earth.wav",
+    "image": "earth-512.png",
+    "limit": 24
+  },
+  {
+    "prompt": "Answer the spoken question about the image.",
+    "wave": "ask-code.wav",
+    "image": "code768.png",
+    "limit": 24
+  },
+  {
+    "prompt": "Answer the spoken question and do not add commentary.",
+    "wave": "ask-count.wav",
+    "image": "shapes-512.png",
+    "limit": 24
+  }
+]

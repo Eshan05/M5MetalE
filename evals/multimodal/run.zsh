@@ -2,6 +2,10 @@
 set -eu
 cd "${0:A:h}/../.."
 out=${1:?pass a new output directory}
+if [[ ! -x .venv-ref/bin/python ]]; then
+    echo "Set up .venv-ref first. See evals/m5-air/repro/README.md" >&2
+    exit 1
+fi
 mkdir "$out"
 swift build -c release -j 3 -Xswiftc -enable-testing
 r=$(swift build -c release --show-bin-path)
