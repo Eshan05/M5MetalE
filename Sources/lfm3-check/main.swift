@@ -6,17 +6,62 @@ import MetalEngine
 // Usage: lfm3-check <token-ids-file> [topK] [--gpu] [--dump <path>]
 
 let args = CommandLine.arguments
+if args.dropFirst().first == "--agent-worker" {
+    do { try runAgentWorker() }
+    catch { FileHandle.standardError.write(Data("Agent worker failed: \(error)\n".utf8)); exit(1) }
+    exit(0)
+}
+if args.dropFirst().first == "--media-batch" {
+    do { try await runMediaBatch(serial: args.contains("--serial")) }
+    catch {
+        FileHandle.standardError.write(Data("Media batch failed: \(error)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
+if args.dropFirst().first == "--documents" {
+    do { try answerDocuments() }
+    catch {
+        FileHandle.standardError.write(Data("Document request failed: \(error)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
+// Explicit local OCR of a single digit string, independent of the model.
+if args.dropFirst().first == "--read-digits" {
+    guard args.count == 3 else {
+        FileHandle.standardError.write(Data("Usage: lfm3-check --read-digits image\n".utf8))
+        exit(2)
+    }
+    do {
+        print(try DigitReader.read(URL(fileURLWithPath: args[2])) ?? "UNKNOWN")
+    } catch {
+        FileHandle.standardError.write(Data("OCR failed: \(error)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
+
+if let command = args.dropFirst().first, ["--speak", "--speak-gpu"].contains(command) {
+    do { try speak(args) }
+    catch {
+        FileHandle.standardError.write(Data("Speech failed (\(error)). Usage: lfm3-check \(command) \"text\" output.wav [seed] [--sentence-groups]\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
 guard args.count >= 2 else {
     FileHandle.standardError.write(Data("usage: lfm3-check <token-ids-file> [topK] [--gpu] [--dump <path>]\n".utf8))
     exit(2)
 }
-let ids = try String(contentsOfFile: args[1], encoding: .utf8)
+// Standalone transcription constructs its own prompt from the WAV.
+let ids: [Int] = args[1] == "--audio-gen" ? [] : try String(contentsOfFile: args[1], encoding: .utf8)
     .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," })
     .map { Int($0)! }
 let topK = args.count > 2 ? (Int(args[2]) ?? 10) : 10
 let useGPU = args.contains("--gpu")
 let dumpPath = args.firstIndex(of: "--dump").map { args[$0 + 1] }
-print("tokens: \(ids.count)")
+if args[1] != "--audio-gen" { print("tokens: \(ids.count)") }
 
 func peakMB() -> String {
     var usage = rusage()
@@ -35,12 +80,87 @@ func rssMB() -> String {
     return result == KERN_SUCCESS ? String(format: "%.0f MB", Double(info.resident_size) / 1e6) : "?"
 }
 
+func measuredPeakMB() -> Double? {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    guard result == KERN_SUCCESS, info.ledger_phys_footprint_peak > 0 else { return nil }
+    return Double(info.ledger_phys_footprint_peak) / 1e6
+}
+
+func peakFootprintMB() -> String {
+    guard let value = measuredPeakMB() else { return "unavailable" }
+    return String(format: "%.0f MB", value)
+}
+
+func requestedContext(default capacity: Int) -> Int {
+    guard let index = args.firstIndex(of: "--context") else { return capacity }
+    guard args.indices.contains(index + 1), let requested = Int(args[index + 1]),
+          (1...LFM3Session.supportedContext).contains(requested) else {
+        FileHandle.standardError.write(Data("--context requires an integer from 1 through \(LFM3Session.supportedContext)\n".utf8))
+        exit(2)
+    }
+    return requested
+}
+
+func makeSession(_ engine: LFM3GPUModel, context: Int) throws -> LFM3Session {
+    let half = args.contains("--kv-f16")
+    let int8 = args.contains("--kv-q8")
+    guard !(half && int8) else {
+        FileHandle.standardError.write(Data("Choose either --kv-f16 or --kv-q8\n".utf8))
+        exit(2)
+    }
+    let cache: LFM3Session.FullAttentionCache = int8 ? .int8 : (half ? .float16 : .float32)
+    return try LFM3Session(engine: engine, maxContext: context, fullAttentionCache: cache)
+}
+
 func argmax(_ v: [Float]) -> Int {
     v.indices.max { v[$0] < v[$1] } ?? 0
 }
 func topK(_ logits: [Float], _ k: Int) -> [(Int, Float)] {
     let m = logits.max() ?? 0
     return logits.enumerated().sorted { $0.element > $1.element }.prefix(k).map { ($0.offset, $0.element - m) }
+}
+
+// Audio encoder: WAV -> frontend -> encoder -> projector embeddings.
+if args.contains("--audio-encoder") {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "ref/speech.wav"))
+    let (samples, rate) = try LFM3AudioFrontend.decodeWAV(data)
+    let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
+    let features = LFM3AudioFrontend().extract(samples: mono)
+    let store = try OllamaModel(name: "lfm3-omni:latest")
+    let encoder = LFM3AudioEncoder(store: store)
+    let t0 = Date()
+    let (out, tokens) = try encoder.forward(features: features.data,
+                                           melBins: LFM3AudioFrontend.melBins,
+                                           frames: features.frames)
+    print(String(format: "audio encoder: %d tokens x %d in %.2f s",
+                 tokens, out.count / tokens, Date().timeIntervalSince(t0)))
+    try out.map { String($0) }.joined(separator: "\n")
+        .write(toFile: "ref/audio_encoder_swift.txt", atomically: true, encoding: .utf8)
+    exit(0)
+}
+
+// Audio front-end check: WAV -> log-mel features.
+if args.contains("--audio") {
+    let wi = args.firstIndex(of: "--audio")!
+    let path = args.count > wi + 1 ? args[wi + 1] : "ref/speech.wav"
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let (samples, rate) = try LFM3AudioFrontend.decodeWAV(data)
+    let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
+    let frontend = LFM3AudioFrontend()
+    let t0 = Date()
+    let features = frontend.extract(samples: mono)
+    let dt = Date().timeIntervalSince(t0)
+    print(String(format: "audio: %d samples @ %d Hz -> %d frames, %d tokens in %.1f ms",
+                 mono.count, rate, features.frames, features.tokens, dt * 1e3))
+    try features.data.map { String($0) }.joined(separator: "\n")
+        .write(toFile: "ref/audio_features_swift.txt", atomically: true, encoding: .utf8)
+    exit(0)
 }
 
 // NVFP4 prefill projection through the real w1 tensor.
@@ -215,7 +335,7 @@ if args.contains("--mpp") {
                             threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
     enc.endEncoding()
     cb.commit()
-    cb.waitUntilCompleted()
+    await cb.completed()
     if let e = cb.error { throw e }
     let cBits = cBuf.contents().bindMemory(to: Float.self, capacity: s * s)
     var maxDiff: Float = 0
@@ -344,38 +464,273 @@ if args.contains("--projection") {
     exit(0)
 }
 
-// Full image path: preprocess -> vision tower -> projector -> text decoder.
+// Full image path: fresh-request TTFT, single timer around
+// preprocess -> vision tower -> projector -> text decoder -> first token.
+// --image [<png-or-jpeg> | <rgb.bin> <width> <height>]
 if args.contains("--image") {
+    let ii = args.firstIndex(of: "--image")!
+    let mediaArgs = Array(args.dropFirst(ii + 1).prefix { !$0.hasPrefix("--") })
+    let image: (width: Int, height: Int, rgb: [UInt8])
+    switch mediaArgs.count {
+    case 0:
+        let data = try Data(contentsOf: URL(fileURLWithPath: "ref/image_test_rgb.bin"))
+        image = (100, 61, [UInt8](data))
+    case 1:
+        let data = try Data(contentsOf: URL(fileURLWithPath: mediaArgs[0]))
+        do {
+            image = try LFM3ImagePreprocess.decodeRGB(data)
+        } catch {
+            FileHandle.standardError.write(Data("--image could not decode an image file; raw RGB requires width and height\n".utf8))
+            exit(2)
+        }
+    case 3:
+        guard let width = Int(mediaArgs[1]), let height = Int(mediaArgs[2]), width > 0, height > 0 else {
+            FileHandle.standardError.write(Data("--image requires positive raw RGB dimensions\n".utf8))
+            exit(2)
+        }
+        let data = try Data(contentsOf: URL(fileURLWithPath: mediaArgs[0]))
+        let (area, areaOverflow) = width.multipliedReportingOverflow(by: height)
+        let (bytes, byteOverflow) = area.multipliedReportingOverflow(by: 3)
+        guard !areaOverflow, !byteOverflow, data.count == bytes else {
+            FileHandle.standardError.write(Data("--image raw RGB byte count does not match its dimensions\n".utf8))
+            exit(2)
+        }
+        image = (width, height, [UInt8](data))
+    default:
+        FileHandle.standardError.write(Data("--image takes a PNG or JPEG, or a raw RGB file with width and height\n".utf8))
+        exit(2)
+    }
+    let (imageW, imageH, rgb) = image
+    let context = requestedContext(default: 4096)
+    var generate = 1
+    if let index = args.firstIndex(of: "--generate") {
+        guard args.indices.contains(index + 1),
+              let count = Int(args[index + 1]), count > 0 else {
+            FileHandle.standardError.write(Data("--generate requires a positive integer\n".utf8))
+            exit(2)
+        }
+        generate = count
+    }
+    let store = try OllamaModel(name: "lfm3-omni:latest")
+    let ctx = try MetalContext()
+    let vision = LFM3VisionGPUModel(
+        store: store, ctx: ctx, useSIMDAttention: !args.contains("--scalar-vision-attn")
+    )
+    let gpuModel = try LFM3GPUModel(
+        leanFrom: store, ctx: ctx, quantizedHead: args.contains("--fast-head")
+    )
+    let prefix: ArraySlice<Int>
+    let suffix: ArraySlice<Int>
+    if args.contains("--image-template") {
+        guard let marker = ids.firstIndex(of: 125030), ids.lastIndex(of: 125030) == marker else {
+            FileHandle.standardError.write(Data("--image-template requires exactly one image ID (125030) in the prompt file\n".utf8))
+            exit(2)
+        }
+        prefix = ids[..<marker]
+        suffix = ids[(marker + 1)...]
+    } else {
+        prefix = []
+        suffix = try String(contentsOfFile: "ref/image_prompt_text.ids", encoding: .utf8)
+            .split(separator: " ").map { Int($0)! }[...]
+    }
+    let mediaStart = prefix.count + 1
+    func imagePrompt(_ imageTokens: Int) -> [Int] {
+        Array(prefix) + [125009] + Array(repeating: 125030, count: imageTokens) + [125010] + suffix
+    }
+
+    // Warm weights and pipelines first; the timed run below is a fresh request.
+    let warm = LFM3ImagePreprocess.prepare(rgb: rgb, width: imageW, height: imageH)
+    let warmIds = imagePrompt(warm.tokens)
+    guard warmIds.count <= context, generate - 1 <= context - warmIds.count else {
+        FileHandle.standardError.write(Data("Image, prompt and requested generation exceed --context \(context)\n".utf8))
+        exit(2)
+    }
+    let warmFeatures = try vision.forward(pixels: warm.pixels, height: warm.gridHeight, width: warm.gridWidth)
+    _ = try gpuModel.forward(tokenIDs: warmIds, session: try makeSession(gpuModel, context: context),
+                             argmaxOnly: true,
+                             media: MediaFeatures(startRow: mediaStart, rows: warm.tokens, values: warmFeatures))
+
     let t0 = Date()
-    let raw = try Data(contentsOf: URL(fileURLWithPath: "ref/image_test_rgb.bin"))
-    let prepared = LFM3ImagePreprocess.prepare(rgb: [UInt8](raw), width: 100, height: 61)
+    let prepared = LFM3ImagePreprocess.prepare(rgb: rgb, width: imageW, height: imageH)
     let tPre = Date()
+    let features = try vision.forward(pixels: prepared.pixels, height: prepared.gridHeight, width: prepared.gridWidth)
+    let tVis = Date()
+    let ids = imagePrompt(prepared.tokens)
+    let session = try makeSession(gpuModel, context: context)
+    let out = try gpuModel.forward(tokenIDs: ids, session: session, argmaxOnly: dumpPath == nil,
+                                  media: MediaFeatures(startRow: mediaStart, rows: prepared.tokens, values: features))
+    let tEnd = Date()
+    let first = dumpPath == nil ? Int(out[0]) : argmax(out)
+    print(String(format: "TTFT %.1f ms (preprocess %.1f + vision %.1f + text %.1f) grid %dx%d %d img tokens %d prompt tokens first %d peak RSS %@ physical peak %@",
+                 tEnd.timeIntervalSince(t0) * 1e3,
+                 tPre.timeIntervalSince(t0) * 1e3,
+                 tVis.timeIntervalSince(tPre) * 1e3,
+                 tEnd.timeIntervalSince(tVis) * 1e3,
+                 prepared.gridHeight, prepared.gridWidth, prepared.tokens, ids.count, first,
+                 peakMB(), peakFootprintMB()))
+    if let dumpPath {
+        try features.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: dumpPath)) }
+        try out.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: dumpPath + ".logits")) }
+    }
+    if generate > 1 {
+        let stopping: Set<Int> = args.contains("--image-template") ? [124900, 125014] : []
+        var token = first
+        var generated: [Int] = []
+        while generated.count < generate, !stopping.contains(token) {
+            generated.append(token)
+            if generated.count < generate {
+                let next = try gpuModel.forward(tokenIDs: [token], session: session, argmaxOnly: true)
+                token = Int(next[0])
+            }
+        }
+        print("generated ids: " + generated.map(String.init).joined(separator: " "))
+    }
+    exit(0)
+}
+
+// Audio-only generation through the chat template, with the pinned
+// suppression list and EOS stop. Usage: --audio-gen <wav> <maxTokens>
+if args.contains("--audio-gen") {
+    let ai = args.firstIndex(of: "--audio-gen")!
+    guard args.indices.contains(ai + 2), let maxTokens = Int(args[ai + 2]), maxTokens > 0 else {
+        FileHandle.standardError.write(Data("Usage: lfm3-check --audio-gen input.wav maxTokens [--speech-check]\n".utf8))
+        exit(2)
+    }
+    let wavPath = args[ai + 1]
+    let hasImage = args.count > ai + 5 && !args[ai + 3].hasPrefix("--")
+    let promptFile = args.firstIndex(of: "--prompt").flatMap { index in
+        args.indices.contains(index + 1) ? args[index + 1] : nil
+    }
+    let audioData = try Data(contentsOf: URL(fileURLWithPath: wavPath))
+    let (samples, rate, isSilent) = try LFM3AudioFrontend.decodeWAVWithSilence(audioData)
+    // Only the built-in transcription prompt can skip exact-zero audio.
+    if !hasImage, promptFile == nil, isSilent {
+        print("audio-gen: exact-zero PCM -> NO SPEECH (guard, no model run)")
+        print("generated ids: ")
+        exit(0)
+    }
+    let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
+    if !hasImage, !args.contains("--prompt"), args.contains("--speech-check"),
+       SpeechScreen.likelyNonSpeech(mono) {
+        print("audio-gen: low speech confidence -> NO SPEECH (screen, no model run)")
+        print("generated ids: ")
+        exit(0)
+    }
+    let store = try OllamaModel(name: "lfm3-omni:latest")
+    let ctx = try MetalContext()
+    let gpuModel = try LFM3GPUModel(leanFrom: store, ctx: ctx, quantizedHead: args.contains("--fast-head"))
+    let encoder = LFM3AudioEncoder(store: store)
+    let feats = LFM3AudioFrontend().extract(samples: mono)
+    func idFile(_ name: String) throws -> [Int] {
+        try String(contentsOfFile: name, encoding: .utf8).split(separator: " ").map { Int($0)! }
+    }
+    let prefix = try idFile("ref/audio_prompt_prefix.ids")
+    let suffix = try idFile("ref/audio_prompt_suffix.ids") + [124901, 124902]
+    let audio: (values: [Float], tokens: Int)
+    var image: (values: [Float], tokens: Int)?
+    if hasImage {
+        let vision = LFM3VisionGPUModel(store: store, ctx: ctx)
+        let media = try encoder.forward(
+            features: feats.data, melBins: LFM3AudioFrontend.melBins, frames: feats.frames
+        ) {
+            let prepared = LFM3ImagePreprocess.prepare(
+                rgb: [UInt8](try Data(contentsOf: URL(fileURLWithPath: args[ai + 3]))),
+                width: Int(args[ai + 4])!, height: Int(args[ai + 5])!)
+            let values = try vision.forward(
+                pixels: prepared.pixels, height: prepared.gridHeight, width: prepared.gridWidth
+            )
+            return (values: values, tokens: prepared.tokens)
+        }
+        audio = media.audio
+        image = media.other
+    } else {
+        audio = try encoder.forward(
+            features: feats.data, melBins: LFM3AudioFrontend.melBins, frames: feats.frames
+        )
+    }
+    var ids = prefix + [125009] + Array(repeating: 125031, count: audio.tokens) + [125010]
+    var spans = [MediaFeatures.Span(startRow: prefix.count + 1, rows: audio.tokens, values: audio.values)]
+    if let image {
+        spans.append(MediaFeatures.Span(startRow: ids.count + 1, rows: image.tokens, values: image.values))
+        ids += [125009] + Array(repeating: 125030, count: image.tokens) + [125010]
+    }
+    let text = try idFile(hasImage ? "ref/mixed_prompt_text.ids" : (promptFile ?? "ref/audio_prompt_text.ids"))
+    ids += text + suffix
+    let context = requestedContext(default: 4096)
+    guard ids.count <= context, maxTokens <= context - ids.count else {
+        FileHandle.standardError.write(Data("Prompt and requested generation exceed --context \(context)\n".utf8))
+        exit(2)
+    }
+    let session = try makeSession(gpuModel, context: context)
+    let suppressed: [UInt32] = [124899, 125012, 125015, 125032]
+    let eos: Set<Int> = [124900, 125014]
+    func pick(_ tokens: [Int], media: MediaFeatures? = nil) throws -> Int {
+        let selected = try gpuModel.forward(tokenIDs: tokens, session: session, argmaxOnly: true,
+                                            media: media, suppressing: suppressed)
+        return Int(selected[0])
+    }
+    var token = try pick(ids, media: MediaFeatures(spans: spans))
+    var generated: [Int] = []
+    let t0 = Date()
+    while token >= 0 && generated.count < maxTokens && !eos.contains(token) {
+        generated.append(token)
+        token = try pick([token])
+    }
+    let dt = Date().timeIntervalSince(t0)
+    print(String(format: "audio-gen %d prompt tokens, %d generated in %.0f ms (%.1f tok/s), physical peak %@",
+                 ids.count, generated.count, dt * 1e3, Double(generated.count) / dt, peakFootprintMB()))
+    print("generated ids: " + generated.map(String.init).joined(separator: " "))
+    exit(0)
+}
+
+// Mixed request: spoken question + image, both spliced into the decoder.
+// Usage: --mixed <image.rgb> <width> <height> <speech.wav>
+if args.contains("--mixed") {
+    let mi = args.firstIndex(of: "--mixed")!
+    let imagePath = args[mi + 1]
+    let imageW = Int(args[mi + 2])!
+    let imageH = Int(args[mi + 3])!
+    let wavPath = args[mi + 4]
     let store = try OllamaModel(name: "lfm3-omni:latest")
     let ctx = try MetalContext()
     let vision = LFM3VisionGPUModel(store: store, ctx: ctx)
-    _ = try vision.forward(pixels: prepared.pixels, height: prepared.gridHeight, width: prepared.gridWidth)
-    let tVis0 = Date()
-    let features = try vision.forward(pixels: prepared.pixels, height: prepared.gridHeight, width: prepared.gridWidth)
-    let tVis = Date()
-    try features.map { String($0) }.joined(separator: "\n")
-        .write(toFile: "ref/image_features.txt", atomically: true, encoding: .utf8)
+    let audioEncoder = LFM3AudioEncoder(store: store)
+    let gpuModel = try LFM3GPUModel(leanFrom: store, ctx: ctx, quantizedHead: true)
     let textIds = try String(contentsOfFile: "ref/image_prompt_text.ids", encoding: .utf8)
         .split(separator: " ").map { Int($0)! }
-    let ids = [125009] + Array(repeating: 125030, count: prepared.tokens) + [125010] + textIds
-    let gpuModel = try LFM3GPUModel(leanFrom: store, ctx: ctx, quantizedHead: true)
-    let media = MediaFeatures(startRow: 1, rows: prepared.tokens, values: features)
-    _ = try gpuModel.forward(tokenIDs: ids, session: try LFM3Session(engine: gpuModel, maxContext: 512),
-                             argmaxOnly: true, media: media)
-    let session = try LFM3Session(engine: gpuModel, maxContext: 512)
-    let tText0 = Date()
-    let out = try gpuModel.forward(tokenIDs: ids, session: session, argmaxOnly: true, media: media)
-    let tText = Date()
-    print("image: 100x61 -> grid \(prepared.gridHeight)x\(prepared.gridWidth), \(prepared.tokens) image tokens")
-    print(String(format: "preprocess: %.1f ms", tPre.timeIntervalSince(t0) * 1e3))
-    print(String(format: "vision+projector: %.1f ms", tVis.timeIntervalSince(tVis0) * 1e3))
-    print(String(format: "text prefill + head: %.1f ms", tText.timeIntervalSince(tText0) * 1e3))
-    print(String(format: "total image -> first token: %.1f ms", tText.timeIntervalSince(t0) * 1e3))
-    print("first token id: \(Int(out[0]))")
+
+    let (samples, rate) = try LFM3AudioFrontend.decodeWAV(Data(contentsOf: URL(fileURLWithPath: wavPath)))
+    let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
+    let feats = LFM3AudioFrontend().extract(samples: mono)
+    let t0 = Date()
+    let (audioEmb, audioTokens) = try audioEncoder.forward(features: feats.data,
+                                                          melBins: LFM3AudioFrontend.melBins,
+                                                          frames: feats.frames)
+    let tAudio = Date()
+    let prepared = LFM3ImagePreprocess.prepare(
+        rgb: [UInt8](try Data(contentsOf: URL(fileURLWithPath: imagePath))),
+        width: imageW, height: imageH)
+    let visionFeatures = try vision.forward(pixels: prepared.pixels,
+                                           height: prepared.gridHeight, width: prepared.gridWidth)
+    let tVis = Date()
+
+    let audioBlock = [125009] + Array(repeating: 125031, count: audioTokens) + [125010]
+    let imageBlock = [125009] + Array(repeating: 125030, count: prepared.tokens) + [125010]
+    let ids = audioBlock + imageBlock + textIds
+    let spans = [
+        MediaFeatures.Span(startRow: 1, rows: audioTokens, values: audioEmb),
+        MediaFeatures.Span(startRow: audioBlock.count + 1, rows: prepared.tokens, values: visionFeatures),
+    ]
+    let session = try makeSession(gpuModel, context: requestedContext(default: 512))
+    let tDec = Date()
+    let out = try gpuModel.forward(tokenIDs: ids, session: session, argmaxOnly: true,
+                                   media: MediaFeatures(spans: spans))
+    let tEnd = Date()
+    print(String(format: "mixed %d tokens (audio %d, image %d): first token %d",
+                 ids.count, audioTokens, prepared.tokens, Int(out[0])))
+    print(String(format: "  audio %.0f ms, vision %.0f ms, decoder %.0f ms, total %.0f ms",
+                 tAudio.timeIntervalSince(t0) * 1e3, tVis.timeIntervalSince(tAudio) * 1e3,
+                 tEnd.timeIntervalSince(tDec) * 1e3, tEnd.timeIntervalSince(t0) * 1e3))
     exit(0)
 }
 
@@ -419,7 +774,7 @@ if args.contains("--lean") {
     let gpuModel = try LFM3GPUModel(leanFrom: store, ctx: ctx, quantizedHead: args.contains("--fast-head"))
     print(String(format: "lean load: %.2f s, rss %@, peak %@",
                  Date().timeIntervalSince(t0), rssMB(), peakMB()))
-    let session = try LFM3Session(engine: gpuModel, maxContext: 512)
+    let session = try makeSession(gpuModel, context: requestedContext(default: 512))
     let prefill = try gpuModel.forward(tokenIDs: ids, session: session)
     print("prefill top-5: " + topK(prefill, 5).map { "\($0.0):\(String(format: "%.3f", $0.1))" }.joined(separator: " "))
     var token = argmax(prefill)
@@ -443,7 +798,7 @@ print("load: \(String(format: "%.2f", Date().timeIntervalSince(start))) s, peak 
 if args.contains("--session") {
     let gpuModel = try LFM3GPUModel(model: model, ctx: MetalContext(), quantizedHead: args.contains("--fast-head"))
     print("gpu model init, peak \(peakMB())")
-    let session = try LFM3Session(engine: gpuModel)
+    let session = try makeSession(gpuModel, context: requestedContext(default: 4096))
     print("session init, peak \(peakMB()), rss \(rssMB())")
     if dumpPath == nil {
         // The GPU has its own copy of every weight; drop the host copies.

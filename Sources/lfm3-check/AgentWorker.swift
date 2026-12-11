@@ -1,0 +1,131 @@
+import Darwin
+import Foundation
+import MetalEngine
+
+// Private line protocol. The HTTP adapter constructs control tokens. All client
+// text, including tool output and strings resembling special tokens, goes through BPE.
+private struct Turn: Decodable {
+    enum Piece: Decodable {
+        case control(Int)
+        case text(String)
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let id = try? value.decode(Int.self) {
+                guard (124899...124902).contains(id) || (125017...125026).contains(id) else {
+                    throw ContinuousBatch.Failure.invalidRequest
+                }
+                self = .control(id)
+            } else {
+                self = .text(try value.decode(String.self))
+            }
+        }
+    }
+    let pieces: [Piece]
+    let limit: Int
+}
+
+// A single worker owns its Metal queue. The parent writes a blank line to
+// cancel and waits for "done" before submitting another turn.
+func runAgentWorker() throws {
+    let store = try OllamaModel(name: "lfm3-omni:latest")
+    let tokenizer = try OmniTokenizer(store: store, decoding: true)
+    let flags = CommandLine.arguments.dropFirst(2)
+    let prepared = flags.contains("--prepared")
+    let stats = flags.contains("--stats")
+    let layout: MetalContext.ProjectionLayout
+    switch (flags.contains("--paired-rows"), flags.contains("--four-rows")) {
+    case (false, false): layout = .standard
+    case (true, false): layout = .paired
+    case (false, true): layout = .fourRows
+    case (true, true): throw ContinuousBatch.Failure.invalidRequest
+    }
+    let context = try MetalContext(projectionLayout: layout)
+    let model = try LFM3GPUModel(leanFrom: store, ctx: context,
+                                 quantizedHead: flags.contains("--fast-head"))
+    let suppressed: [UInt32] = [124899, 125012, 125015, 125032]
+    let stops: Set<Int> = [124900, 125014, 124895]
+    let capacity = LFM3Session.supportedContext
+    var cached: LFM3Session?
+    var prefix = [Int]()
+    func send(_ message: String) throws {
+        try FileHandle.standardOutput.write(contentsOf: Data((message + "\n").utf8))
+    }
+    func cancelled() -> Bool {
+        var fd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        guard poll(&fd, 1, 0) > 0 else { return false }
+        _ = readLine()
+        return true
+    }
+    try send("ready")
+    while let line = readLine() {
+        if line.isEmpty { continue }
+        let turn = try JSONDecoder().decode(Turn.self, from: Data(line.utf8))
+        var ids = [124894]
+        for piece in turn.pieces {
+            switch piece {
+            case .control(let id): ids.append(id)
+            case .text(let text): ids += tokenizer.encode(text)
+            }
+            if ids.count >= capacity { break }
+        }
+        guard ids.count < capacity, turn.limit > 0 else {
+            try send("error context")
+            continue
+        }
+        let limit = min(turn.limit, capacity - ids.count)
+        // Full-prefix match only. RoPE, convolution and sliding state cannot
+        // be rewound just by changing the session length.
+        if ids.count <= prefix.count || !ids.starts(with: prefix) {
+            cached = nil
+            prefix = []
+        }
+        if cached == nil {
+            cached = try LFM3Session(engine: model, maxContext: capacity, fullAttentionCache: .int8)
+        }
+        guard let session = cached, session.length == prefix.count else { throw ContinuousBatch.Failure.invalidRequest }
+        try send("start \(ids.count) \(prefix.count)")
+        var generated = 0
+        var reason = "length"
+        func emit(_ id: Int) throws {
+            generated += 1
+            if stops.contains(id) { reason = "stop"; return }
+            if id >= 124893 {
+                try send("control \(id)")
+            } else {
+                try send("bytes " + Data(try tokenizer.decodeBytes([id])).base64EncodedString())
+            }
+            ids.append(id)
+            if stats && generated.isMultiple(of: 32) { try send("peak " + peakFootprintMB()) }
+        }
+        while generated < limit {
+            if cancelled() { reason = "cancelled"; break }
+            let end = min(session.length + 512, ids.count)
+            let result = try model.forward(tokenIDs: Array(ids[session.length..<end]), session: session,
+                                           argmaxOnly: true, suppressing: suppressed)
+            if end < ids.count { continue }
+            let id = Int(result[0])
+            try emit(id)
+            if reason == "stop" { break }
+            if prepared && generated < limit {
+                do {
+                    try model.decodePrepared(from: id, session: session, limit: limit - generated,
+                                             suppressing: suppressed, stop: stops) { token in
+                        if cancelled() { throw CancellationError() }
+                        try emit(token)
+                    }
+                } catch is CancellationError {
+                    reason = "cancelled"
+                }
+                break
+            }
+        }
+        if stats { try send("peak " + peakFootprintMB()) }
+        if reason == "cancelled" {
+            prefix = []
+            cached = nil
+        } else {
+            prefix = Array(ids.prefix(session.length))
+        }
+        try send("done \(reason) \(generated)")
+    }
+}

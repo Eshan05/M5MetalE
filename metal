@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Project-local LFM3 Omni text runtime."""
+import argparse
+import contextlib
+import json
+import math
+import os
+import signal
+from pathlib import Path
+import statistics
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "agent"))
+from serve import MODEL, WORKER, Server, Worker
+from protocol import Decoder, render
+
+
+def stream(worker, messages, limit, output, live=False):
+    request, tools = render(dict(messages=messages, max_tokens=limit))
+    decoder = Decoder(tools)
+    pieces = []
+    times = []
+    peak = None
+    start = time.perf_counter()
+    with worker.turn(request) as lines:
+        for line in lines:
+            if line == "error context":
+                raise ValueError("Context full (32768 tokens). Shorten the input or use /reset.")
+            if line.startswith("start "):
+                _, count, cached = line.split()
+            elif line.startswith("peak "):
+                peak = float(line.split()[1]) if line.endswith(" MB") else None
+                if live and len(times) > 1:
+                    rate = (len(times) - 1) / (times[-1] - times[0])
+                    sys.stderr.write(f"\x1b]2;MetalEngine · {rate:.1f} tok/s · {line}\x07")
+                    sys.stderr.flush()
+            elif line.startswith("done "):
+                _, reason, generated = line.split()
+                break
+            else:
+                times.append(time.perf_counter())
+                part = decoder.push(line)
+                pieces.append(part)
+                if part and output:
+                    print(part, end="", flush=True)
+    elapsed = time.perf_counter() - start
+    if output:
+        print(flush=True)
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    metrics = dict(prompt=int(count), cached=int(cached), predictions=int(generated),
+                   finish=reason, streamed=len(times), peak_worker_mb=peak,
+                   first_ms=round(1000 * (times[0] - start), 2) if times else None,
+                   wall_ms=round(1000 * elapsed, 2),
+                   tok_s=round(len(gaps) / sum(gaps), 2) if gaps else None,
+                   p95_gap_ms=round(1000 * sorted(gaps)[math.ceil(.95 * len(gaps)) - 1], 2) if gaps else None)
+    return "".join(pieces), metrics
+
+
+def conversation(worker, args):
+    chat = args.command == "chat"
+    interactive = chat and sys.stdin.isatty()
+    history = []
+    if interactive:
+        print("LFM3 Omni · /reset clears history · /exit quits", file=sys.stderr)
+    while True:
+        if chat:
+            if interactive:
+                print("> ", end="", file=sys.stderr, flush=True)
+            line = sys.stdin.readline()
+            if not line or line.strip() == "/exit":
+                return
+            if line.strip() == "/reset":
+                history.clear()
+                continue
+            if not line.strip():
+                continue
+            prompt = line.rstrip("\n")
+        else:
+            prompt = args.prompt if args.prompt is not None else sys.stdin.read()
+            if not prompt.strip():
+                raise ValueError("Provide a prompt or pipe text on stdin.")
+        messages = history + [dict(role="user", content=prompt)]
+        live = not args.no_stats and sys.stderr.isatty() and os.getenv("TERM", "dumb") != "dumb"
+        try:
+            if live:
+                sys.stderr.write("\x1b[22;2t")
+            answer, data = stream(worker, messages, args.max_tokens, True, live)
+        except ValueError as error:
+            if not interactive:
+                raise
+            print(error, file=sys.stderr)
+            continue
+        finally:
+            if live:
+                sys.stderr.write("\x1b[23;2t")
+                sys.stderr.flush()
+        history = messages + [dict(role="assistant", content=answer)]
+        if not args.no_stats:
+            print((args.head + " · {prompt} in ({cached} cached) · {streamed} out · "
+                   "{tok_s} tok/s · first {first_ms} ms · peak worker {peak_worker_mb} MB · {finish}")
+                  .format(**{k: v if v is not None else "n/a" for k, v in data.items()}), file=sys.stderr)
+        if not chat:
+            return
+
+
+def benchmark(worker, args):
+    messages = [dict(role="user", content=args.prompt)]
+    def sample():
+        return stream(worker, messages, args.max_tokens, False)
+    reference, _ = sample()
+    samples = []
+    for _ in range(args.runs):
+        text, data = sample()
+        if data["cached"]:
+            raise RuntimeError("Unexpected warm prefix in benchmark")
+        data["matches_warmup"] = text == reference
+        samples.append(data)
+    rates = [s["tok_s"] for s in samples if s["tok_s"] is not None]
+    print(json.dumps(dict(model=MODEL, head=args.head, full_kv="int8", sliding_kv="fp32",
+                          paired_rows=args.paired_rows, four_rows=args.four_rows,
+                          prompt=args.prompt, max_tokens=args.max_tokens, warmups=1,
+                          median_tok_s=statistics.median(rates) if len(rates) == args.runs else None,
+                          samples=samples), indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="command", required=True)
+    for name, description in [("run", "generate once from a prompt or stdin"),
+                              ("chat", "keep an in-memory conversation"),
+                              ("serve", "start a local OpenAI-compatible text endpoint"),
+                              ("bench", "measure warm, uncached text turns as JSON")]:
+        cmd = actions.add_parser(name, help=description)
+        cmd.add_argument("--head", choices=["nvfp4", "bf16"], default="nvfp4")
+        layout = cmd.add_mutually_exclusive_group()
+        layout.add_argument("--paired-rows", action="store_true",
+                            help="Experimental M5 single-token layout for lower GPU energy per token")
+        layout.add_argument("--four-rows", action="store_true",
+                            help="Experimental M5 four-row NVFP4 down and vocabulary projections")
+        if name == "serve":
+            cmd.add_argument("--port", type=int, default=8080)
+            continue
+        cmd.add_argument("--max-tokens", type=int, default=128 if name == "bench" else 2048)
+        if name == "bench":
+            cmd.add_argument("--runs", type=int, default=5)
+            cmd.add_argument("--prompt", default="Describe how a compiler optimizes a loop. Give three worked examples.")
+        else:
+            cmd.add_argument("--no-stats", action="store_true")
+            if name == "run":
+                cmd.add_argument("prompt", nargs="?")
+    args = parser.parse_args()
+    if not WORKER.is_file():
+        parser.error("Build first with swift build -c release --product lfm3-check")
+    flags = ["--prepared"]
+    if args.head == "nvfp4":
+        flags.append("--fast-head")
+    if args.paired_rows:
+        flags.append("--paired-rows")
+    if args.four_rows:
+        flags.append("--four-rows")
+    if args.command == "serve":
+        key = os.environ.pop("METALENGINE_KEY", "")
+        if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
+            parser.error("Set METALENGINE_KEY to a random token of at least 32 printable ASCII characters")
+        if not 0 <= args.port <= 65535:
+            parser.error("Invalid port")
+        def stop_server(signum, frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGINT, stop_server)
+        signal.signal(signal.SIGTERM, stop_server)
+        with Server(args.port, Worker(*flags)) as server:
+            server.key = key
+            server.worker.start()
+            print(f"{MODEL} · {args.head} · {server.url}/v1", file=sys.stderr, flush=True)
+            server.serve_forever()
+        return
+    if not 1 <= args.max_tokens <= 32768 or getattr(args, "runs", 1) < 1:
+        parser.error("Use 1–32768 tokens and a positive number of runs")
+    if args.command == "run" and args.prompt is None and sys.stdin.isatty():
+        parser.error("Provide a prompt or pipe text on stdin")
+    with contextlib.closing(Worker(*flags, "--stats")) as worker:
+        worker.start()
+        if args.command == "bench":
+            benchmark(worker, args)
+        else:
+            conversation(worker, args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ValueError, RuntimeError, OSError) as exc:
+        sys.exit(f"metal: {exc}")
