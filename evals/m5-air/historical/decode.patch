@@ -1,0 +1,387 @@
+--- a/DocumentAnswer.swift
++++ b/DocumentAnswer.swift
+@@ -25,0 +26 @@
++        let evidence = DocumentEvidence.select(document, for: question)
+@@ -27,2 +27,0 @@
+-        let passages = DocumentEvidence.select(document, for: question)
+-        let evidence = single ? DocumentEvidence.scopeVersions(passages, for: question) : passages
+@@ -143,24 +141,0 @@
+-    /// A name can be copied verbatim and still belong to a different release.
+-    /// In a versioned list keep the requested entry and its continuation sentences
+-    /// together. Don't try to resolve comparisons or infer a "latest" release.
+-    static func scopeVersions(_ passages: [String], for question: String) -> [String] {
+-        let version = #/\b(?i:release|version)\s+[vV]?([0-9]+(?:\.[0-9]+)*(?:[-+][\w-]+(?:\.[\w-]+)*)?)\b/#
+-        let requested = question.matches(of: version)
+-        guard requested.count == 1, let target = requested.first?.output.1 else { return passages }
+-        var entries = [String]()
+-        var sawHeading = false
+-        for passage in passages {
+-            let headings = passage.matches(of: version).filter { match in
+-                let prefix = passage[..<match.range.lowerBound]
+-                guard let previous = prefix.last(where: { !$0.isWhitespace || $0.isNewline }) else { return true }
+-                return previous.isNewline || ".!?;".contains(previous)
+-            }
+-            if !headings.isEmpty { sawHeading = true }
+-            for (i, heading) in headings.enumerated() where heading.output.1 == target {
+-                let end = i + 1 < headings.count ? headings[i + 1].range.lowerBound : passage.endIndex
+-                entries.append(passage[heading.range.lowerBound..<end].trimmingCharacters(in: .whitespacesAndNewlines))
+-            }
+-        }
+-        return sawHeading ? entries : passages
+-    }
+-
+@@ -182 +157 @@
+-            && q.contains(#/\b(?:only (?:with )?(?:the |its |one )?(?:exact )?(?:(?:method|function|class|exception|hook|helper) )?(?:name|identifier)|(?:name|identifier) only)\b/#)
++            && q.contains(#/\b(?:only (?:the |its |one )?(?:exact )?(?:(?:method|function|class|exception) )?(?:name|identifier)|(?:name|identifier) only)\b/#)
+--- a/LFM3GPU.swift
++++ b/LFM3GPU.swift
+@@ -21,10 +20,0 @@
+-        }
+-        if ctx.projectionLayout == .fourRows {
+-            // Share each input block across four output rows. Keep 256
+-            // groups for the down projection by using two SIMDs per group.
+-            if rows == 128_000 && cols == 2048 { return ("gemv_nvfp4_s4", 4, 32) }
+-            if rows == 2048 && cols == 7680 { return ("gemv_nvfp4_s4", 8, 64) }
+-            if rows == 2048 && cols == 2048 { return ("gemv_nvfp4_s2", 8, 128) }
+-        } else if ctx.projectionLayout == .paired {
+-            if rows == 128_000 && cols == 2048 { return ("gemv_nvfp4_s2", 2, 32) }
+-            if rows == 2048 && cols == 7680 { return ("gemv_nvfp4_s2", 16, 256) }
+@@ -786,2 +776 @@
+-        prompts: [(LFM3Session, Int)] = [], prepared: Bool = false,
+-        preparedNorm: MTLBuffer? = nil
++        prompts: [(LFM3Session, Int)] = [], prepared: Bool = false
+@@ -790,4 +779,2 @@
+-        let normed = try preparedNorm ?? scratch(tokens * h)
+-        if preparedNorm == nil {
+-            try rmsRows(x: hidden, w: layer.operatorNorm, out: normed, rows: tokens, n: h)
+-        }
++        let normed = try scratch(tokens * h)
++        try rmsRows(x: hidden, w: layer.operatorNorm, out: normed, rows: tokens, n: h)
+@@ -819,24 +806,18 @@
+-        let ffnIn: MTLBuffer
+-        if preparedNorm != nil, let post = layer.postOperatorNorm {
+-            ffnIn = try scratch(h)
+-            try fusedResidualNorm(op, post, hidden, layer.ffnNorm, ffnIn)
+-        } else {
+-            if dump != nil {
+-                if let post = layer.postOperatorNorm {
+-                    let tmp = try scratch(tokens * h)
+-                    try rmsRows(x: op, w: post, out: tmp, rows: tokens, n: h)
+-                    op = tmp
+-                }
+-                dump?("\(index).op_post", read(op, count: tokens * h))
+-                try addInPlace(hidden, op, count: tokens * h)
+-                dump?("\(index).h1", read(hidden, count: tokens * h))
+-            } else if let post = layer.postOperatorNorm {
+-                // Fused: hidden += rmsnorm(op) in one pass.
+-                try rmsRowsAdd(x: op, w: post, into: hidden, rows: tokens, n: h)
+-            } else {
+-                try addInPlace(hidden, op, count: tokens * h)
+-            }
+-
+-            ffnIn = try scratch(tokens * h)
+-            try rmsRows(x: hidden, w: layer.ffnNorm, out: ffnIn, rows: tokens, n: h)
+-        }
++        if dump != nil {
++            if let post = layer.postOperatorNorm {
++                let tmp = try scratch(tokens * h)
++                try rmsRows(x: op, w: post, out: tmp, rows: tokens, n: h)
++                op = tmp
++            }
++            dump?("\(index).op_post", read(op, count: tokens * h))
++            try addInPlace(hidden, op, count: tokens * h)
++            dump?("\(index).h1", read(hidden, count: tokens * h))
++        } else if let post = layer.postOperatorNorm {
++            // Fused: hidden += rmsnorm(op) in one pass.
++            try rmsRowsAdd(x: op, w: post, into: hidden, rows: tokens, n: h)
++        } else {
++            try addInPlace(hidden, op, count: tokens * h)
++        }
++
++        let ffnIn = try scratch(tokens * h)
++        try rmsRows(x: hidden, w: layer.ffnNorm, out: ffnIn, rows: tokens, n: h)
+@@ -852,4 +833 @@
+-            let paired = ctx.projectionLayout != .standard
+-            let kernel = paired ? "gemv_nvfp4_swiglu_pair" : "gemv_nvfp4_swiglu"
+-            let rowsPerGroup = paired ? 8 : 4
+-            try ctx.runGroups(ctx.pipeline(kernel, in: "nvfp4_gemv"),
++            try ctx.runGroups(ctx.pipeline("gemv_nvfp4_swiglu", in: "nvfp4_gemv"),
+@@ -859 +837 @@
+-                groups: f / rowsPerGroup, threadsPerGroup: 128)
++                groups: (f + 3) / 4, threadsPerGroup: 128)
+@@ -895,4 +873 @@
+-        if let preparedNorm, let post = layer.postFFNNorm {
+-            let next = index + 1 < layers.count ? layers[index + 1].operatorNorm : embeddingNormBuffer
+-            try fusedResidualNorm(ffn, post, hidden, next, preparedNorm)
+-        } else if dump != nil {
++        if dump != nil {
+@@ -1225,4 +1200,3 @@
+-        // On M5 the 16:4 INT8 path can share K/V loads once the 64-position
+-        // tiles begin. Keep tile selection independent to preserve reduction order.
+-        let quad = precision == .int8 && (heads / kvHeads).isMultiple(of: 4)
+-            && (pair || (heads == 16 && kvHeads == 4 && count > 256))
++        // Reuse the loaded K/V across four queries without changing the
++        // softmax reduction order. Keep the existing tile and fallback paths.
++        let quad = pair && precision == .int8 && (heads / kvHeads).isMultiple(of: 4)
+@@ -1458,6 +1431,0 @@
+-    private func fusedResidualNorm(_ x: MTLBuffer, _ post: MTLBuffer, _ hidden: MTLBuffer,
+-                                   _ norm: MTLBuffer, _ out: MTLBuffer) throws {
+-        try run("rms_residual_norm", buffers: [(x, 0), (post, 1), (hidden, 2), (norm, 3), (out, 4)],
+-                floats: [(config.normEps, 5)], groups: 1, threadsPerGroup: 128)
+-    }
+-
+@@ -1615 +1583 @@
+-        if (2...4).contains(count), config.headDim == 128, let qw = layer.qNorm, let kw = layer.kNorm,
++        if count == 4, config.headDim == 128, let qw = layer.qNorm, let kw = layer.kNorm,
+@@ -1629,8 +1596,0 @@
+-            }
+-            // Both kernels expose four cache slots, but the dispatch below
+-            // launches only live rows. Bind distinct unused buffers so these
+-            // slots never alias a live request's writable cache.
+-            for i in count..<4 {
+-                caches.append((try scratch(1), 6+i))
+-                caches.append((try scratch(1), 10+i))
+-                positions.append((0, 19+i))
+@@ -1799 +1759 @@
+-        suppressing: [UInt32], stop: Set<Int>, onToken: (Int) throws -> Void
++        suppressing: [UInt32], stop: Set<Int>, onToken: (Int) -> Void
+@@ -1827 +1787 @@
+-            try onToken(id)
++            onToken(id)
+@@ -1844,2 +1804,5 @@
+-        // Reserve the second scratch slot across layers. Each FFN writes the
+-        // next normalized input here, ending with the vocabulary projection.
++        for (i, layer) in layers.enumerated() {
++            poolIndex = 1
++            try apply(layer, index: i, hidden: hidden, tokens: 1, dump: nil, session: session, prepared: true)
++        }
++        poolIndex = 1
+@@ -1847,14 +1810 @@
+-        let fuse = h == 2048 && ctx.device.supportsFamily(.apple10) && !layers.isEmpty
+-            && layers.allSatisfy { $0.postFFNNorm != nil }
+-        if fuse {
+-            try rmsRows(x: hidden, w: layers[0].operatorNorm, out: norm, rows: 1, n: h)
+-        }
+-        for (i, layer) in layers.enumerated() {
+-            poolIndex = fuse ? 2 : 1
+-            try apply(layer, index: i, hidden: hidden, tokens: 1, dump: nil, session: session, prepared: true,
+-                      preparedNorm: fuse ? norm : nil)
+-        }
+-        poolIndex = 2
+-        if !fuse {
+-            try rmsRows(x: hidden, w: embeddingNormBuffer, out: norm, rows: 1, n: h)
+-        }
++        try rmsRows(x: hidden, w: embeddingNormBuffer, out: norm, rows: 1, n: h)
+--- a/MetalContext.swift
++++ b/MetalContext.swift
+@@ -14 +13,0 @@
+-    case unsupportedPairedRows
+@@ -25 +23,0 @@
+-        case .unsupportedPairedRows: "Multi-row projections require Apple GPU family 10 or later"
+@@ -41,16 +39 @@
+-    /// Experimental NVFP4 single-token projection schedules on Apple GPU family 10.
+-    public enum ProjectionLayout: Sendable {
+-        case standard, paired, fourRows
+-    }
+-
+-    let projectionLayout: ProjectionLayout
+-
+-    public convenience init() throws {
+-        try self.init(projectionLayout: .standard)
+-    }
+-
+-    public convenience init(pairedRows: Bool) throws {
+-        try self.init(projectionLayout: pairedRows ? .paired : .standard)
+-    }
+-
+-    public init(projectionLayout: ProjectionLayout) throws {
++    public init() throws {
+@@ -63,4 +45,0 @@
+-        if projectionLayout != .standard && !device.supportsFamily(.apple10) {
+-            throw MetalEngineError.unsupportedPairedRows
+-        }
+-        self.projectionLayout = projectionLayout
+@@ -91,3 +69,0 @@
+-        if name == "nvfp4_gemv", projectionLayout == .fourRows {
+-            options.preprocessorMacros = ["LFM_FOUR_ROWS": NSNumber(value: 1)]
+-        }
+--- a/OmniTokenizer.swift
++++ b/OmniTokenizer.swift
+@@ -8,5 +8 @@
+-        struct Model: Decodable {
+-            let vocab: [String: Int]
+-            let merges: [[String]]
+-            let ignore_merges: Bool?
+-        }
++        struct Model: Decodable { let vocab: [String: Int]; let merges: [[String]] }
+@@ -17,2 +12,0 @@
+-    private let byteSymbols: [UnicodeScalar]
+-    private let wholeTokens: [String: Int]?
+@@ -27 +20,0 @@
+-        wholeTokens = model.ignore_merges == true ? model.vocab : nil
+@@ -32 +24,0 @@
+-        var symbols: [UnicodeScalar] = []
+@@ -35 +27 @@
+-            let symbol = UnicodeScalar(visible ? b : next)!
++            let key = String(UnicodeScalar(visible ? b : next)!)
+@@ -37,3 +29,2 @@
+-            guard let token = model.vocab[String(symbol)] else { throw Failure.invalidVocabulary }
+-            reverse[symbol] = UInt8(b)
+-            symbols.append(symbol)
++            guard let token = model.vocab[key] else { throw Failure.invalidVocabulary }
++            reverse[key.unicodeScalars.first!] = UInt8(b)
+@@ -43 +33,0 @@
+-        byteSymbols = symbols
+@@ -59,13 +49 @@
+-            let utf8 = raw.substring(with: match.range).utf8
+-            // With ignore_merges, try the complete byte-level pretoken first.
+-            // Only the model vocabulary participates, never added control tokens.
+-            if let wholeTokens, utf8.count > 1 {
+-                var piece = String()
+-                piece.reserveCapacity(utf8.count)
+-                for byte in utf8 { piece.unicodeScalars.append(byteSymbols[Int(byte)]) }
+-                if let token = wholeTokens[piece] {
+-                    tokens.append(token)
+-                    continue
+-                }
+-            }
+-            var segment = utf8.map { bytes[Int($0)] }
++            var segment = raw.substring(with: match.range).utf8.map { bytes[Int($0)] }
+--- a/SpeechScreen.swift
++++ b/SpeechScreen.swift
+@@ -7,22 +6,0 @@
+-    // A final timestamp alone cannot show that the start or middle was analyzed.
+-    // Fail open if the classifier skips a region or returns an invalid score.
+-    struct Coverage {
+-        private var end = 0.0
+-        private var peak = 0.0
+-        private var valid = true
+-
+-        mutating func observe(start: Double, end next: Double, confidence: Double?) {
+-            guard let confidence, (0...1).contains(confidence),
+-                  start.isFinite, next.isFinite, next > start, start <= end else {
+-                valid = false
+-                return
+-            }
+-            end = max(end, next)
+-            peak = max(peak, confidence)
+-        }
+-
+-        func score(through duration: Double) -> Double? {
+-            valid && duration > 0 && end >= duration ? peak : nil
+-        }
+-    }
+-
+@@ -31 +9,2 @@
+-        var coverage = Coverage()
++        var peak: Double?
++        var covered = 0.0
+@@ -35,3 +14,4 @@
+-            guard let sound = result as? SNClassificationResult else { return }
+-            coverage.observe(start: sound.timeRange.start.seconds, end: sound.timeRange.end.seconds,
+-                             confidence: sound.classification(forIdentifier: "speech")?.confidence)
++            guard let sound = result as? SNClassificationResult,
++                  let speech = sound.classification(forIdentifier: "speech") else { return }
++            peak = max(peak ?? 0, speech.confidence)
++            covered = max(covered, sound.timeRange.end.seconds)
+@@ -79,2 +59,3 @@
+-        guard observer.done.wait(timeout: .now() + 3) == .success, observer.complete else { return nil }
+-        return observer.coverage.score(through: Double(samples.count) / Double(rate))
++        guard observer.done.wait(timeout: .now() + 3) == .success, observer.complete,
++              observer.covered >= Double(samples.count) / Double(rate) else { return nil }
++        return observer.peak
+--- a/VisionImage.swift
++++ b/VisionImage.swift
+@@ -122,24 +121,0 @@
+-    // Each worker owns complete, disjoint output rows. concurrentPerform joins
+-    // before the buffer borrow ends. Use workers only for input above the model pixel budget.
+-    private static func writeRows(
+-        _ output: inout [UInt8], width: Int, height: Int, parallel: Bool,
+-        write: @Sendable (Int, UnsafeMutablePointer<UInt8>) -> Void
+-    ) {
+-        let stride = width * 3
+-        precondition(output.count == stride * height)
+-        guard !output.isEmpty else { return }
+-        output.withUnsafeMutableBufferPointer { buffer in
+-            nonisolated(unsafe) let base = buffer.baseAddress!
+-            let workers = parallel ? min(4, height) : 1
+-            if workers == 1 {
+-                for row in 0..<height { write(row, base + row * stride) }
+-                return
+-            }
+-            DispatchQueue.concurrentPerform(iterations: workers) { i in
+-                for row in (i * height / workers)..<((i + 1) * height / workers) {
+-                    write(row, base + row * stride)
+-                }
+-            }
+-        }
+-    }
+-
+@@ -150 +125,0 @@
+-        let parallel = width * height > maxPixels
+@@ -154,11 +129,8 @@
+-            let plan = bicubicPlan(source: width, target: targetWidth)
+-            // Walk both buffers in row order and share each tap across RGB.
+-            writeRows(&horizontal, width: targetWidth, height: height, parallel: parallel) { y, row in
+-                let src = y * width * 3
+-                for (x, taps) in plan.enumerated() {
+-                    var r = 0.0, g = 0.0, b = 0.0
+-                    for tap in taps {
+-                        let i = src + 3 * tap.index
+-                        r += Double(source[i]) * tap.weight
+-                        g += Double(source[i + 1]) * tap.weight
+-                        b += Double(source[i + 2]) * tap.weight
++            for (x, taps) in bicubicPlan(source: width, target: targetWidth).enumerated() {
++                for y in 0..<height {
++                    for channel in 0..<3 {
++                        var value = 0.0
++                        for tap in taps {
++                            value += Double(source[(y * width + tap.index) * 3 + channel]) * tap.weight
++                        }
++                        horizontal[(y * targetWidth + x) * 3 + channel] = roundedByte(value)
+@@ -166,4 +137,0 @@
+-                    let j = 3 * x
+-                    row[j] = roundedByte(r)
+-                    row[j + 1] = roundedByte(g)
+-                    row[j + 2] = roundedByte(b)
+@@ -176,3 +144 @@
+-        let plan = bicubicPlan(source: height, target: targetHeight)
+-        writeRows(&output, width: targetWidth, height: targetHeight, parallel: parallel) { [horizontal] y, row in
+-            let taps = plan[y]
++        for (y, taps) in bicubicPlan(source: height, target: targetHeight).enumerated() {
+@@ -180,6 +146,6 @@
+-                var r = 0.0, g = 0.0, b = 0.0
+-                for tap in taps {
+-                    let i = (tap.index * targetWidth + x) * 3
+-                    r += Double(horizontal[i]) * tap.weight
+-                    g += Double(horizontal[i + 1]) * tap.weight
+-                    b += Double(horizontal[i + 2]) * tap.weight
++                for channel in 0..<3 {
++                    var value = 0.0
++                    for tap in taps {
++                        value += Double(horizontal[(tap.index * targetWidth + x) * 3 + channel]) * tap.weight
++                    }
++                    output[(y * targetWidth + x) * 3 + channel] = roundedByte(value)
+@@ -187,4 +152,0 @@
+-                let j = 3 * x
+-                row[j] = roundedByte(r)
+-                row[j + 1] = roundedByte(g)
+-                row[j + 2] = roundedByte(b)
+@@ -215,9 +177,8 @@
+-                            // A still supplies identical pixels at both temporal offsets.
+-                            let base = row * channels + channel * temporalPatch * patchSize * patchSize
+-                            for y in 0..<patchSize {
+-                                let src = ((patchH * patchSize + y) * targetWidth + patchW * patchSize) * 3 + channel
+-                                for x in 0..<patchSize {
+-                                    let value = Float(resized[src + x * 3]) / 127.5 - 1
+-                                    let index = base + y * patchSize + x
+-                                    for time in 0..<temporalPatch {
+-                                        pixels[index + time * patchSize * patchSize] = value
++                            for time in 0..<temporalPatch {
++                                for y in 0..<patchSize {
++                                    for x in 0..<patchSize {
++                                        let px = resized[
++                                            ((patchH * patchSize + y) * targetWidth + patchW * patchSize + x) * 3 + channel
++                                        ]
++                                        let index = row * channels + (((channel * temporalPatch + time) * patchSize + y) * patchSize + x)
++                                        pixels[index] = Float(px) / 127.5 - 1
