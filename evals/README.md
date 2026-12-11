@@ -25,7 +25,7 @@ The eight document cases include a regression for a wrong-version answer. An exi
 For a new suite, invoke `python3 -B evals/check.py development PLAN.json NEW_OUTPUT` or use `holdout` once with a separately prepared, untouched suite. Have the evaluator choose the family before looking at answers. Use the same family for related prompts, seed changes, rewritten versions of the same task, crops, alternate encodings, clips from the same recording or duplicates in different orders. Do not split siblings across development and holdout. Plan paths are relative to the original manifest.
 
 - **Documents** use the [example plan](regression/documents.json). Provide one request per case, with document, question and optional token limit. Expected strings go alongside the request.
-- **Text, audio input, images and sampled video** use `"mode": "media-batch"`. Supply 1–4 cases in one batch with the [CLI request fields](../README.md#mixed-requests-and-sampled-video). This example is illustrative and already seen.
+- **Text, audio input, images and sampled video** use `"mode": "media-batch"`. Supply 1–4 cases in one batch with the [CLI request fields](../docs/USAGE.md#mixed-requests-and-sampled-video). This example is illustrative and already seen.
 
 ```json
 {
