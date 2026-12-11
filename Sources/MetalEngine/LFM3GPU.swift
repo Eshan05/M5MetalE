@@ -10,6 +10,30 @@ final class NVFP4Linear {
     private let global: MTLBuffer
     private let pso: MTLComputePipelineState
     private let mtPSO: MTLComputePipelineState
+    private let rowsPerGroup: Int
+    private let threadsPerGroup: Int
+
+    private static func launch(for ctx: MetalContext, rows: Int, cols: Int) -> (
+        kernel: String, rows: Int, threads: Int
+    ) {
+        guard ctx.device.supportsFamily(.apple10), cols.isMultiple(of: 16) else {
+            return ("gemv_nvfp4_mr", 4, 128)
+        }
+        if ctx.projectionLayout == .fourRows {
+            // Share each input block across four output rows. Keep 256
+            // groups for the down projection by using two SIMDs per group.
+            if rows == 128_000 && cols == 2048 { return ("gemv_nvfp4_s4", 4, 32) }
+            if rows == 2048 && cols == 7680 { return ("gemv_nvfp4_s4", 8, 64) }
+            if rows == 2048 && cols == 2048 { return ("gemv_nvfp4_s2", 8, 128) }
+        } else if ctx.projectionLayout == .paired {
+            if rows == 128_000 && cols == 2048 { return ("gemv_nvfp4_s2", 2, 32) }
+            if rows == 2048 && cols == 7680 { return ("gemv_nvfp4_s2", 16, 256) }
+        }
+        if rows == 128_000 && cols == 2048 { return ("gemv_nvfp4_s1", 1, 32) }
+        if rows == 2048 && cols == 7680 { return ("gemv_nvfp4_s1", 8, 256) }
+        if cols == 2048 && (rows == 6144 || rows == 7680) { return ("gemv_nvfp4_s2", 8, 128) }
+        return ("gemv_nvfp4_s1", 4, 128)
+    }
 
     init(_ ctx: MetalContext, _ matrix: NVFP4Matrix) throws {
         rows = matrix.rows
@@ -22,7 +46,10 @@ final class NVFP4Linear {
         packed = p
         scales = s
         global = g
-        pso = try ctx.pipeline("gemv_nvfp4_mr", in: "nvfp4_gemv")
+        let launch = Self.launch(for: ctx, rows: rows, cols: cols)
+        rowsPerGroup = launch.rows
+        threadsPerGroup = launch.threads
+        pso = try ctx.pipeline(launch.kernel, in: "nvfp4_gemv")
         mtPSO = try ctx.pipeline("gemv_nvfp4_mt", in: "nvfp4_gemv")
     }
 
@@ -47,7 +74,10 @@ final class NVFP4Linear {
         packed = packedBuf
         scales = scalesBuf
         global = globalBuf
-        pso = try ctx.pipeline("gemv_nvfp4_mr", in: "nvfp4_gemv")
+        let launch = Self.launch(for: ctx, rows: rows, cols: cols)
+        rowsPerGroup = launch.rows
+        threadsPerGroup = launch.threads
+        pso = try ctx.pipeline(launch.kernel, in: "nvfp4_gemv")
         mtPSO = try ctx.pipeline("gemv_nvfp4_mt", in: "nvfp4_gemv")
     }
 
@@ -56,8 +86,8 @@ final class NVFP4Linear {
             pso,
             buffers: [(packed, 0, 0), (scales, 0, 1), (global, 0, 2), (x, xOffset, 3), (y, yOffset, 4)],
             constants: [(UInt32(rows), 5), (UInt32(cols), 6)],
-            groups: (rows + 3) / 4,
-            threadsPerGroup: 128
+            groups: (rows + rowsPerGroup - 1) / rowsPerGroup,
+            threadsPerGroup: threadsPerGroup
         )
     }
 
@@ -67,23 +97,15 @@ final class NVFP4Linear {
     }
 
     /// Multi-token: x is [tokens, cols], y is [tokens, rows] at `yOffset`.
-    /// Weights are read once per tile of 4 tokens.
+    /// Each group shares weights across up to eight input rows.
     func runTokens(_ ctx: MetalContext, x: MTLBuffer, tokens: Int, y: MTLBuffer, yOffset: Int = 0) throws {
-        var start = 0
-        while start < tokens {
-            let n = min(8, tokens - start)
-            try ctx.runGroups(
-                mtPSO,
-                buffers: [(packed, 0, 0), (scales, 0, 1), (global, 0, 2), (x, 0, 3), (y, yOffset, 4)],
-                constants: [
-                    (UInt32(rows), 5), (UInt32(cols), 6),
-                    (UInt32(start), 7), (UInt32(n), 8),
-                ],
-                groups: (rows + 3) / 4,
-                threadsPerGroup: 128
-            )
-            start += 8
-        }
+        try ctx.runGroups(
+            mtPSO,
+            buffers: [(packed, 0, 0), (scales, 0, 1), (global, 0, 2), (x, 0, 3), (y, yOffset, 4)],
+            constants: [(UInt32(rows), 5), (UInt32(cols), 6), (UInt32(tokens), 7)],
+            groups: ((rows + 3) / 4) * ((tokens + 7) / 8),
+            threadsPerGroup: 128
+        )
     }
 }
 
@@ -147,20 +169,57 @@ struct GPULayer {
     let kNorm: MTLBuffer?
 }
 
+private enum Int8KV {
+    // Each page stores 16 contiguous 128-byte vectors followed by their
+    // four half scales per vector. Keep in sync with lfm3_gqa.metal.
+    static func byteCount(heads: Int) -> Int {
+        let pages = (heads + 15) / 16
+        return pages * 16 * (128 + 4 * MemoryLayout<Float16>.stride)
+    }
+}
+
 /// Per-sequence state: KV caches, conv histories, current position.
 public final class LFM3Session {
+    public static let supportedContext = 32_768
+    fileprivate static let prefillBatchSize = 512
     let engine: LFM3GPUModel
+    /// Storage precision for full-attention K/V. Sliding attention uses FP32.
+    public enum FullAttentionCache {
+        case float32
+        case float16
+        /// Signed 8-bit blocks of 32 elements with a half-precision scale.
+        case int8
+    }
+
     public let maxContext: Int
+    public let fullAttentionCache: FullAttentionCache
     public internal(set) var position = 0
+    let slidingCacheMask: UInt32
     let kCache: [MTLBuffer?]
     let vCache: [MTLBuffer?]
     let convHistory: [MTLBuffer?]
 
-    public init(engine: LFM3GPUModel, maxContext: Int = 4096) throws {
+    public init(
+        engine: LFM3GPUModel, maxContext: Int = 4096, fullAttentionCache: FullAttentionCache = .float32
+    ) throws {
+        guard (1...Self.supportedContext).contains(maxContext) else {
+            throw MetalEngineError.contextLimitExceeded(Self.supportedContext)
+        }
         self.engine = engine
         self.maxContext = maxContext
+        self.fullAttentionCache = fullAttentionCache
+        if fullAttentionCache != .float32, engine.config.headDim != 128 {
+            throw MetalEngineError.unsupportedLongContext
+        }
         let ctx = engine.ctx
         let cfg = engine.config
+        // Include enough room for every new row plus all rows visible to the
+        // first query of a batched append. Absolute RoPE positions stay intact.
+        let ringRows = 2 * Self.prefillBatchSize
+        let slidingRows = maxContext > ringRows && cfg.slidingWindow <= Self.prefillBatchSize
+            && engine.layers.contains { $0.type == "sliding_attention" }
+            ? ringRows : 0
+        slidingCacheMask = slidingRows > 0 ? UInt32(slidingRows - 1) : UInt32.max
         var ks: [MTLBuffer?] = []
         var vs: [MTLBuffer?] = []
         var cs: [MTLBuffer?] = []
@@ -176,12 +235,24 @@ public final class LFM3Session {
                 memset(b.contents(), 0, count * MemoryLayout<Float>.stride)
                 cs.append(b)
             } else {
-                let count = maxContext * cfg.numKVHeads * cfg.headDim
+                let precision: FullAttentionCache = layer.type == "full_attention"
+                    ? fullAttentionCache : .float32
+                let rows = if slidingRows > 0 && layer.type == "sliding_attention" {
+                    slidingRows
+                } else {
+                    precision == .float16 ? (maxContext + 63) / 64 * 64 : maxContext
+                }
+                let vectors = rows * cfg.numKVHeads
+                let bytes = switch precision {
+                case .float32: vectors * cfg.headDim * MemoryLayout<Float>.stride
+                case .float16: vectors * cfg.headDim * MemoryLayout<Float16>.stride
+                case .int8: Int8KV.byteCount(heads: vectors)
+                }
                 guard let kb = ctx.device.makeBuffer(
-                    length: count * MemoryLayout<Float>.stride,
+                    length: bytes,
                     options: .storageModeShared
                 ), let vb = ctx.device.makeBuffer(
-                    length: count * MemoryLayout<Float>.stride,
+                    length: bytes,
                     options: .storageModeShared
                 ) else { throw MetalEngineError.commandBufferFailed }
                 ks.append(kb)
@@ -200,15 +271,37 @@ public final class LFM3Session {
 
 /// Precomputed media embeddings to splice into the decoder input.
 public struct MediaFeatures {
-    public let startRow: Int
-    public let rows: Int
-    public let values: [Float]
+    public struct Span {
+        public let startRow: Int
+        public let rows: Int
+        public let values: [Float]
+        public init(startRow: Int, rows: Int, values: [Float]) {
+            precondition(rows > 0 && values.count.isMultiple(of: rows))
+            self.startRow = startRow
+            self.rows = rows
+            self.values = values
+        }
+    }
+
+    public let spans: [Span]
+
+    public init(spans: [Span]) {
+        self.spans = spans
+    }
 
     public init(startRow: Int, rows: Int, values: [Float]) {
-        precondition(values.count == rows * 2048 || values.count % rows == 0)
-        self.startRow = startRow
-        self.rows = rows
-        self.values = values
+        spans = [Span(startRow: startRow, rows: rows, values: values)]
+    }
+
+    fileprivate func slice(_ rows: Range<Int>, width: Int) -> MediaFeatures? {
+        let selected: [Span] = spans.compactMap { span in
+            let first = max(rows.lowerBound, span.startRow)
+            let last = min(rows.upperBound, span.startRow + span.rows)
+            guard first < last else { return nil }
+            let values = span.values[((first - span.startRow) * width)..<((last - span.startRow) * width)]
+            return Span(startRow: first - rows.lowerBound, rows: last - first, values: Array(values))
+        }
+        return selected.isEmpty ? nil : MediaFeatures(spans: selected)
     }
 }
 
@@ -219,6 +312,7 @@ public final class LFM3GPUModel {
     public let config: LFM3Config
     let layers: [GPULayer]
     let embedding: MTLBuffer
+    let embeddingOffset: Int
     let embeddingNorm: [Float]
     let embeddingNormBuffer: MTLBuffer
     let fastHead: NVFP4Linear?
@@ -239,6 +333,7 @@ public final class LFM3GPUModel {
             throw MetalEngineError.commandBufferFailed
         }
         embedding = embed
+        embeddingOffset = 0
         guard let embNorm = ctx.buffer(model.embeddingNorm) else {
             throw MetalEngineError.commandBufferFailed
         }
@@ -323,10 +418,19 @@ public final class LFM3GPUModel {
         embeddingNormBuffer = embNormBuf
 
         let embedName = "\(prefix).embed_tokens.weight"
-        let embedFile = try MappedSafetensors(url: store.url(embedName))
-        embedding = try embedFile.withTensor(embedName) { _, raw in
-            guard let b = ctx.buffer(bytes: raw) else { throw MetalEngineError.commandBufferFailed }
-            return b
+        let embeddingURL = try store.url(embedName)
+        let embedFile = try MappedSafetensors(url: embeddingURL)
+        let info = try embedFile.info(embedName)
+        if let (shared, offset) = ctx.mappedTensor(url: embeddingURL, offset: embedFile.fileOffset(info),
+                                                   bytes: info.end - info.start, alignment: 8) {
+            embedding = shared
+            embeddingOffset = offset
+        } else {
+            embedding = try embedFile.withTensor(embedName) { _, raw in
+                guard let b = ctx.buffer(bytes: raw) else { throw MetalEngineError.commandBufferFailed }
+                return b
+            }
+            embeddingOffset = 0
         }
         if quantizedHead {
             let q: NVFP4Matrix = try embedFile.withTensor(embedName) { _, raw in
@@ -405,49 +509,145 @@ public final class LFM3GPUModel {
         dump: ((String, [Float]) -> Void)? = nil,
         session: LFM3Session? = nil,
         argmaxOnly: Bool = false,
-        media: MediaFeatures? = nil
+        media: MediaFeatures? = nil,
+        suppressing: [UInt32] = []
     ) throws -> [Float] {
-        let h = config.hiddenSize
         precondition(!tokenIDs.isEmpty)
-        if let session {
-            precondition(session.position + tokenIDs.count <= session.maxContext, "context overflow")
-            precondition(session.engine === self)
+        let capacity = session?.maxContext ?? LFM3Session.supportedContext
+        let position = session?.position ?? 0
+        guard tokenIDs.count <= capacity - position else {
+            throw MetalEngineError.contextLimitExceeded(capacity)
         }
+        let end = position + tokenIDs.count
+        if end > 4096, config.headDim != 128 { throw MetalEngineError.unsupportedLongContext }
+        let activeSession = if let session {
+            session
+        } else if end > 4096 {
+            try LFM3Session(engine: self, maxContext: end)
+        } else {
+            nil as LFM3Session?
+        }
+        if let activeSession { precondition(activeSession.engine === self) }
+        let batchSize = LFM3Session.prefillBatchSize
+        guard let activeSession, tokenIDs.count > batchSize,
+              activeSession.maxContext > 4096 || activeSession.slidingCacheMask != .max else {
+            return try forwardChunk(tokenIDs: tokenIDs, dump: dump, session: activeSession,
+                                    argmaxOnly: argmaxOnly, media: media, suppressing: suppressing)
+        }
+
+        // Full-attention rows only append. Preserve any state this operation
+        // could overwrite, so a failed append can be retried on the same session.
+        var mutable = activeSession.convHistory.compactMap { $0 }
+        if position > 0, activeSession.slidingCacheMask != UInt32.max {
+            for (index, layer) in layers.enumerated() where layer.type == "sliding_attention" {
+                mutable.append(activeSession.kCache[index]!)
+                mutable.append(activeSession.vCache[index]!)
+            }
+        }
+        let histories = mutable.map { ($0, Data(bytes: $0.contents(), count: $0.length)) }
+        var output: [Float] = []
+        var gpuSeconds = 0.0
+        var profiledOps: [(String, Double)] = []
+        var layerTimes: [Double] = []
+        do {
+            for first in stride(from: 0, to: tokenIDs.count, by: batchSize) {
+                let last = min(first + batchSize, tokenIDs.count)
+                output = try forwardChunk(tokenIDs: Array(tokenIDs[first..<last]), dump: dump,
+                                          session: activeSession,
+                                          argmaxOnly: last < tokenIDs.count || argmaxOnly,
+                                          media: media?.slice(first..<last, width: config.hiddenSize),
+                                          suppressing: last == tokenIDs.count ? suppressing : [],
+                                          finalLogits: last == tokenIDs.count)
+                gpuSeconds += lastGPUSeconds
+                profiledOps.append(contentsOf: opLog)
+                layerTimes.append(contentsOf: perLayerSeconds)
+            }
+        } catch {
+            activeSession.position = position
+            for (buffer, data) in histories {
+                data.copyBytes(to: buffer.contents().assumingMemoryBound(to: UInt8.self), count: data.count)
+            }
+            throw error
+        }
+        lastGPUSeconds = gpuSeconds
+        opLog = profiledOps
+        perLayerSeconds = layerTimes
+        return output
+    }
+
+    /// The CPU depth decoder consumes the normalized hidden state. The Metal
+    /// decoder encodes its first reveal in place and needs no host array.
+    func speechHidden(_ ids: [Int], session: LFM3Session, feedback: [Float]? = nil,
+                      depth: SpeechDepth? = nil, overlapping: (() throws -> Void)? = nil) throws -> [Float] {
+        guard !ids.isEmpty, session.engine === self, ids.count <= session.maxContext - session.position,
+              ids.allSatisfy({ (0..<config.vocabSize).contains($0) }),
+              feedback == nil || (ids.count == 1 && feedback?.count == config.hiddenSize) else {
+            throw SpeechError.invalidInput
+        }
+        let media = feedback.map { MediaFeatures(startRow: 0, rows: 1, values: $0) }
+        return try forwardChunk(tokenIDs: ids, dump: nil, session: session, argmaxOnly: false,
+                                media: media, suppressing: [], hiddenOnly: true, depth: depth, overlapping: overlapping)
+    }
+
+    private func forwardChunk(
+        tokenIDs: [Int], dump: ((String, [Float]) -> Void)?, session: LFM3Session?,
+        argmaxOnly: Bool, media: MediaFeatures?, suppressing: [UInt32], finalLogits: Bool = true, hiddenOnly: Bool = false,
+        depth: SpeechDepth? = nil, overlapping: (() throws -> Void)? = nil
+    ) throws -> [Float] {
+        defer { ctx.discardBatch() }
+        let h = config.hiddenSize
         poolIndex = 0
         let hidden = try scratch(tokenIDs.count * h)
-        guard let idsBuf = ctx.buffer(tokenIDs.map { UInt32($0) }) else {
-            throw MetalEngineError.commandBufferFailed
+        let idsBuf = try scratch(tokenIDs.count)
+        let ids = idsBuf.contents().assumingMemoryBound(to: UInt32.self)
+        for (index, token) in tokenIDs.enumerated() { ids[index] = UInt32(token) }
+
+        let mediaBuffers = try (media?.spans ?? []).map { span in
+            guard let buffer = ctx.buffer(span.values) else { throw MetalEngineError.commandBufferFailed }
+            return (span, buffer)
         }
-        try run("embed_lookup",
-                buffers: [(embedding, 0), (idsBuf, 1), (hidden, 2)],
-                constants: [(UInt32(h), 3)],
-                threads: tokenIDs.count * h)
-        if let media {
-            guard let src = ctx.buffer(media.values) else {
-                throw MetalEngineError.commandBufferFailed
-            }
-            try run("copy_rows",
-                    buffers: [(src, 0), (hidden, 1)],
-                    constants: [(UInt32(media.startRow), 2), (UInt32(h), 3), (UInt32(media.rows), 4)],
-                    threads: media.rows * h)
-        }
-        // One command buffer for the whole forward unless stages are dumped
-        // (dumping reads buffers mid-flight and needs each step completed).
+
+        // Keep input lookup and the forward pass in one command buffer when
+        // intermediate values are not being read by the profiling paths.
         let batched = dump == nil
-        let perLayer = batched && ProcessInfo.processInfo.environment["METAL_PER_LAYER"] == "1"
-        perOp = batched && ProcessInfo.processInfo.environment["METAL_PER_OP"] == "1"
+        let environment = ProcessInfo.processInfo.environment
+        let perLayer = batched && !hiddenOnly && environment["METAL_PER_LAYER"] == "1"
+        perOp = batched && environment["METAL_PER_OP"] == "1"
         opLog = []
         perLayerSeconds = []
         if batched && !perLayer { try ctx.beginBatch() }
+        try ctx.run(ctx.pipeline("embed_lookup", in: "lfm3_ops"),
+                    buffers: [(embedding, embeddingOffset, 0), (idsBuf, 0, 1), (hidden, 0, 2)],
+                    constants: [(UInt32(h), 3)], threads: tokenIDs.count * h)
+        for (span, buffer) in mediaBuffers {
+            try run("copy_rows", buffers: [(buffer, 0), (hidden, 1)],
+                    constants: [(UInt32(span.startRow), 2), (UInt32(h), 3), (UInt32(span.rows), 4)],
+                    threads: span.rows * h)
+        }
+        var speechPrefix: MTLCommandBuffer?
+        defer { speechPrefix?.waitUntilCompleted() }
         for (i, layer) in layers.enumerated() {
+            if depth != nil, batched, !perLayer, i == 3 {
+                speechPrefix = try ctx.submitPrefix()
+                try ctx.beginBatch()
+            }
+            // Hidden occupies slot 0. Layer intermediates stay on the GPU
+            // and can be reused by subsequent serial dispatches.
+            poolIndex = 1
             if perLayer { try ctx.beginBatch() }
             try apply(layer, index: i, hidden: hidden, tokens: tokenIDs.count, dump: dump, session: session)
             if perLayer { perLayerSeconds.append(try ctx.endBatch()) }
         }
+        if !finalLogits {
+            lastGPUSeconds = batched && !perLayer ? try ctx.endBatch() : perLayerSeconds.reduce(0, +)
+            if let session { session.position += tokenIDs.count }
+            return []
+        }
+        poolIndex = 1
         if batched && !perLayer {
             // Final norm + LM head in the same command buffer: no readback.
             let hbuf = try scratch(h)
-            let epsBuf = try buffer([config.normEps])
+            let epsBuf = try scalarBuffer(config.normEps)
             let normPSO = try ctx.pipeline("rms_norm_rows", in: "lfm3_ops")
             try ctx.runGroups(
                 normPSO,
@@ -459,26 +659,30 @@ public final class LFM3GPUModel {
                 groups: 1,
                 threadsPerGroup: 128
             )
+            if hiddenOnly {
+                try depth?.prepare(hbuf)
+                lastGPUSeconds = try ctx.endBatch(overlapping: overlapping)
+                if let prefix = speechPrefix {
+                    prefix.waitUntilCompleted()
+                    speechPrefix = nil
+                    if let error = prefix.error { throw error }
+                    lastGPUSeconds += max(0, prefix.gpuEndTime - prefix.gpuStartTime)
+                }
+                session?.position += tokenIDs.count
+                return depth == nil ? read(hbuf, count: h) : []
+            }
             let outBuf = try scratch(config.vocabSize)
             if let fastHead {
                 try fastHead.run(ctx, x: hbuf, y: outBuf)
             } else {
-                try run("lm_head_bf16_tg",
-                        buffers: [(embedding, 0), (hbuf, 1), (outBuf, 2)],
-                        constants: [(UInt32(h), 3)],
-                        groups: config.vocabSize, threadsPerGroup: 128)
+                try runBF16Head(hbuf, into: outBuf)
             }
             if argmaxOnly {
-                // Argmax inside the same command buffer: only 2 floats come back.
-                let amPso = try ctx.pipeline("argmax_f32", in: "lfm3_ops")
-                let amOut = try scratch(2)
-                try ctx.runGroups(amPso, buffers: [(outBuf, 0, 0), (amOut, 0, 1)],
-                                  constants: [(UInt32(config.vocabSize), 2)],
-                                  groups: 1, threadsPerGroup: 1024)
+                let selected = try encodeArgmax(outBuf, suppressing: suppressing)
                 lastGPUSeconds = try ctx.endBatch()
                 if let session { session.position += tokenIDs.count }
-                let r = read(amOut, count: 2)
-                return [r[1]]
+                let index = read(selected, count: 2)[1]
+                return [suppressing.isEmpty ? max(0, index) : index]
             }
             lastGPUSeconds = try ctx.endBatch()
             if let session { session.position += tokenIDs.count }
@@ -489,38 +693,71 @@ public final class LFM3GPUModel {
         let out = read(hidden, count: tokenIDs.count * h)
         var last = Array(out[(tokenIDs.count - 1) * h ..< tokenIDs.count * h])
         last = rmsNorm(last, embeddingNorm, eps: config.normEps)
-        return try logitsGPU(last)
+        let logits = try logitsGPU(last)
+        guard argmaxOnly else { return logits }
+        let suppressed = Set(suppressing)
+        var best = -Float.infinity
+        var index = suppressing.isEmpty ? 0 : -1
+        for (i, value) in logits.enumerated() where !suppressed.contains(UInt32(i)) {
+            if value > best {
+                best = value
+                index = i
+            }
+        }
+        return [Float(index)]
+    }
+
+    private var cachedSuppression: (ids: [UInt32], buffer: MTLBuffer)?
+
+    private func encodeArgmax(_ logits: MTLBuffer, suppressing: [UInt32], row: Int = 0) throws -> MTLBuffer {
+        if cachedSuppression?.ids != suppressing {
+            guard let buffer = ctx.buffer(suppressing.isEmpty ? [0] : suppressing) else {
+                throw MetalEngineError.commandBufferFailed
+            }
+            cachedSuppression = (suppressing, buffer)
+        }
+        guard let suppressed = cachedSuppression?.buffer else {
+            throw MetalEngineError.commandBufferFailed
+        }
+        let tileCount = (config.vocabSize + 1023) / 1024
+        let tiles = try scratch(tileCount * 2)
+        let result = try scratch(2)
+        try ctx.runGroups(ctx.pipeline("argmax_logit_tiles", in: "lfm3_ops"),
+                buffers: [(logits, row * config.vocabSize * 4, 0), (tiles, 0, 1), (suppressed, 0, 3)],
+                constants: [(UInt32(config.vocabSize), 2), (UInt32(suppressing.count), 4)],
+                groups: tileCount, threadsPerGroup: 128)
+        try run("argmax_reduce_tiles", buffers: [(tiles, 0), (result, 1)],
+                constants: [(UInt32(tileCount), 2)], groups: 1, threadsPerGroup: 1)
+        return result
     }
 
     /// Tied LM head on the GPU: BF16 embedding rows dotted with `h`.
     private func logitsGPU(_ h: [Float]) throws -> [Float] {
-        let hidden = config.hiddenSize
         let vocab = config.vocabSize
         let hb = try buffer(h)
         let out = try scratch(vocab)
         if let fastHead {
             try fastHead.run(ctx, x: hb, y: out)
         } else {
-            try run("lm_head_bf16_tg",
-                    buffers: [(embedding, 0), (hb, 1), (out, 2)],
-                    constants: [(UInt32(hidden), 3)],
-                    groups: vocab, threadsPerGroup: 128)
+            try runBF16Head(hb, into: out)
         }
         return read(out, count: vocab)
     }
 
+    private func runBF16Head(_ h: MTLBuffer, into logits: MTLBuffer, row: Int = 0) throws {
+        let name = embeddingOffset.isMultiple(of: 16) ? "lm_head_bf16_tg" : "lm_head_bf16_tg_align8"
+        try ctx.runGroups(ctx.pipeline(name, in: "lfm3_ops"),
+                          buffers: [(embedding, embeddingOffset, 0), (h, row * config.hiddenSize * 4, 1), (logits, row * config.vocabSize * 4, 2)],
+                          constants: [(UInt32(config.hiddenSize), 3)], groups: config.vocabSize, threadsPerGroup: 128)
+    }
+
     // MARK: - Layer
 
-    private func apply(
-        _ layer: GPULayer, index: Int, hidden: MTLBuffer, tokens: Int,
-        dump: ((String, [Float]) -> Void)?, session: LFM3Session? = nil
-    ) throws {
-        let h = config.hiddenSize
+    private func sequenceOperator(
+        _ layer: GPULayer, index: Int, normed: MTLBuffer, tokens: Int,
+        dump: ((String, [Float]) -> Void)?, session: LFM3Session?, prepared: Bool
+    ) throws -> MTLBuffer {
         let startPos = session?.position ?? 0
-        let normed = try scratch(tokens * h)
-        try rmsRows(x: hidden, w: layer.operatorNorm, out: normed, rows: tokens, n: h)
-        dump?("\(index).normed", read(normed, count: tokens * h))
-
         var op: MTLBuffer
         if layer.type == "conv" {
             if let session {
@@ -530,53 +767,124 @@ public final class LFM3GPUModel {
             }
         } else {
             if let session {
+                let precision: LFM3Session.FullAttentionCache = layer.type == "full_attention"
+                    ? session.fullAttentionCache : .float32
                 op = try attentionCached(layer, normed, tokens, startPos: startPos,
-                                         k: session.kCache[index]!, v: session.vCache[index]!)
+                                         extended: session.maxContext > 4096, precision: precision,
+                                         cacheMask: layer.type == "sliding_attention" ? session.slidingCacheMask : .max,
+                                         k: session.kCache[index]!, v: session.vCache[index]!, prepared: prepared)
             } else {
                 op = try attention(layer, normed, tokens)
             }
         }
+        return op
+    }
+
+    private func apply(
+        _ layer: GPULayer, index: Int, hidden: MTLBuffer, tokens: Int,
+        dump: ((String, [Float]) -> Void)?, session: LFM3Session? = nil,
+        prompts: [(LFM3Session, Int)] = [], prepared: Bool = false,
+        preparedNorm: MTLBuffer? = nil
+    ) throws {
+        let h = config.hiddenSize
+        let normed = try preparedNorm ?? scratch(tokens * h)
+        if preparedNorm == nil {
+            try rmsRows(x: hidden, w: layer.operatorNorm, out: normed, rows: tokens, n: h)
+        }
+        dump?("\(index).normed", read(normed, count: tokens * h))
+
+        var op: MTLBuffer
+        if prompts.isEmpty {
+            op = try sequenceOperator(layer, index: index, normed: normed, tokens: tokens,
+                                      dump: dump, session: session, prepared: prepared)
+        } else {
+            // Only row-local operations may share the packed prompt dimension.
+            // Keep each convolution history, attention window and RoPE origin separate.
+            op = try scratch(tokens * h)
+            let base = poolIndex
+            var start = 0
+            for (request, length) in prompts {
+                poolIndex = base
+                let input = try scratch(length * h)
+                try copyRows(normed, start, into: input, width: h, count: length)
+                let result = try sequenceOperator(layer, index: index, normed: input, tokens: length,
+                                                  dump: nil, session: request, prepared: false)
+                try copyRows(result, 0, into: op, width: h, destination: start, count: length)
+                start += length
+            }
+            poolIndex = base
+        }
         dump?("\(index).op", read(op, count: tokens * h))
 
-        if dump != nil {
-            if let post = layer.postOperatorNorm {
-                let tmp = try scratch(tokens * h)
-                try rmsRows(x: op, w: post, out: tmp, rows: tokens, n: h)
-                op = tmp
-            }
-            dump?("\(index).op_post", read(op, count: tokens * h))
-            try addInPlace(hidden, op, count: tokens * h)
-            dump?("\(index).h1", read(hidden, count: tokens * h))
-        } else if let post = layer.postOperatorNorm {
-            // Fused: hidden += rmsnorm(op) in one pass.
-            try rmsRowsAdd(x: op, w: post, into: hidden, rows: tokens, n: h)
+        let ffnIn: MTLBuffer
+        if preparedNorm != nil, let post = layer.postOperatorNorm {
+            ffnIn = try scratch(h)
+            try fusedResidualNorm(op, post, hidden, layer.ffnNorm, ffnIn)
         } else {
-            try addInPlace(hidden, op, count: tokens * h)
-        }
+            if dump != nil {
+                if let post = layer.postOperatorNorm {
+                    let tmp = try scratch(tokens * h)
+                    try rmsRows(x: op, w: post, out: tmp, rows: tokens, n: h)
+                    op = tmp
+                }
+                dump?("\(index).op_post", read(op, count: tokens * h))
+                try addInPlace(hidden, op, count: tokens * h)
+                dump?("\(index).h1", read(hidden, count: tokens * h))
+            } else if let post = layer.postOperatorNorm {
+                // Fused: hidden += rmsnorm(op) in one pass.
+                try rmsRowsAdd(x: op, w: post, into: hidden, rows: tokens, n: h)
+            } else {
+                try addInPlace(hidden, op, count: tokens * h)
+            }
 
-        let ffnIn = try scratch(tokens * h)
-        try rmsRows(x: hidden, w: layer.ffnNorm, out: ffnIn, rows: tokens, n: h)
+            ffnIn = try scratch(tokens * h)
+            try rmsRows(x: hidden, w: layer.ffnNorm, out: ffnIn, rows: tokens, n: h)
+        }
         dump?("\(index).ffn_in", read(ffnIn, count: tokens * h))
         try mark("\(index).ffn_norm")
 
         let f = config.intermediateSize
-        let a: MTLBuffer
-        let b: MTLBuffer
-        if tokens > 1 {
-            a = try projectMPP(layer.w1, x: ffnIn, tokens: tokens)
-            b = try projectMPP(layer.w3, x: ffnIn, tokens: tokens)
+        let act: MTLBuffer
+        if tokens == 1, dump == nil, h == 2048, f == 7680, ctx.device.supportsFamily(.apple10) {
+            act = try scratch(f)
+            let a = layer.w1.mppBuffers
+            let b = layer.w3.mppBuffers
+            let paired = ctx.projectionLayout != .standard
+            let kernel = paired ? "gemv_nvfp4_swiglu_pair" : "gemv_nvfp4_swiglu"
+            let rowsPerGroup = paired ? 8 : 4
+            try ctx.runGroups(ctx.pipeline(kernel, in: "nvfp4_gemv"),
+                buffers: [(a.packed, 0), (a.scales, 1), (a.global, 2), (ffnIn, 3), (act, 4),
+                          (b.packed, 7), (b.scales, 8), (b.global, 9)],
+                constants: [(UInt32(f), 5), (UInt32(h), 6)],
+                groups: f / rowsPerGroup, threadsPerGroup: 128)
+            try mark("\(index).w1w3")
         } else {
-            a = try scratch(f)
-            b = try scratch(f)
-            try layer.w1.run(ctx, x: ffnIn, y: a)
-            try layer.w3.run(ctx, x: ffnIn, y: b)
+            let a: MTLBuffer
+            let b: MTLBuffer
+            if tokens > 1 {
+                let packed = try prefillActivation(ffnIn, cols: h, tokens: tokens)
+                a = try projectMPP(layer.w1, packed: packed, tokens: tokens)
+                b = try projectMPP(layer.w3, packed: packed, tokens: tokens)
+            } else {
+                a = try scratch(f)
+                b = try scratch(f)
+                try layer.w1.run(ctx, x: ffnIn, y: a)
+                try layer.w3.run(ctx, x: ffnIn, y: b)
+            }
+            try mark("\(index).w1w3")
+            if tokens > 1 {
+                let packedCount = ((tokens + 31) / 32 * 32) * f
+                act = try scratch(packedCount / 2)
+                try run("swiglu_bf16", buffers: [(a, 0), (b, 1), (act, 2)],
+                        constants: [(UInt32(tokens * f), 3)], threads: packedCount)
+            } else {
+                act = try scratch(f)
+                try elementwise("swiglu", a, b, act, count: f)
+            }
         }
-        try mark("\(index).w1w3")
-        let act = try scratch(tokens * f)
-        try elementwise("swiglu", a, b, act, count: tokens * f)
         let ffn: MTLBuffer
         if tokens > 1 {
-            ffn = try projectMPP(layer.w2, x: act, tokens: tokens)
+            ffn = try projectMPP(layer.w2, packed: act, tokens: tokens)
         } else {
             ffn = try scratch(h)
             try layer.w2.run(ctx, x: act, y: ffn)
@@ -584,7 +892,10 @@ public final class LFM3GPUModel {
         try mark("\(index).w2")
         dump?("\(index).ffn", read(ffn, count: tokens * h))
 
-        if dump != nil {
+        if let preparedNorm, let post = layer.postFFNNorm {
+            let next = index + 1 < layers.count ? layers[index + 1].operatorNorm : embeddingNormBuffer
+            try fusedResidualNorm(ffn, post, hidden, next, preparedNorm)
+        } else if dump != nil {
             var ffnFinal = ffn
             if let post = layer.postFFNNorm {
                 let tmp = try scratch(tokens * h)
@@ -702,10 +1013,16 @@ public final class LFM3GPUModel {
         guard let inProj = layer.inProj, let outProj = layer.outProj, let kernel = layer.convKernel else {
             throw MetalEngineError.commandBufferFailed
         }
-        let proj = try scratch(tokens * 3 * h)
-        if tokens > 1 {
+        let tensorPrefill = tokens >= 32 && ctx.device.supportsFamily(.apple10)
+            && [inProj, outProj].allSatisfy { $0.rows % 32 == 0 && $0.cols % 64 == 0 }
+        let proj: MTLBuffer
+        if tensorPrefill {
+            proj = try projectMPP(inProj, x: x, tokens: tokens)
+        } else if tokens > 1 {
+            proj = try scratch(tokens * 3 * h)
             try inProj.runTokens(ctx, x: x, tokens: tokens, y: proj)
         } else {
+            proj = try scratch(3 * h)
             try inProj.run(ctx, x: x, y: proj)
         }
         let gated = try scratch(tokens * h)
@@ -713,6 +1030,9 @@ public final class LFM3GPUModel {
                 buffers: [(proj, 0), (history, 1), (kernel, 2), (gated, 3)],
                 constants: [(UInt32(tokens), 4), (UInt32(h), 5), (UInt32(config.convLCache), 6)],
                 threads: h)
+        if tensorPrefill {
+            return try projectMPP(outProj, x: gated, tokens: tokens)
+        }
         let out = try scratch(tokens * h)
         if tokens > 1 {
             try outProj.runTokens(ctx, x: gated, tokens: tokens, y: out)
@@ -724,8 +1044,9 @@ public final class LFM3GPUModel {
 
     /// Attention path reading/writing the KV cache, shared by prefill and decode.
     private func attentionCached(
-        _ layer: GPULayer, _ x: MTLBuffer, _ tokens: Int, startPos: Int,
-        k kCache: MTLBuffer, v vCache: MTLBuffer
+        _ layer: GPULayer, _ x: MTLBuffer, _ tokens: Int, startPos: Int, extended: Bool, precision: LFM3Session.FullAttentionCache,
+        cacheMask: UInt32, k kCache: MTLBuffer, v vCache: MTLBuffer,
+        batch: BatchProjections? = nil, row: Int = 0, prepared: Bool = false
     ) throws -> MTLBuffer {
         let cfg = config
         let h = cfg.hiddenSize
@@ -735,56 +1056,157 @@ public final class LFM3GPUModel {
               let qN = layer.qNorm, let kN = layer.kNorm else {
             throw MetalEngineError.commandBufferFailed
         }
-        let q = try scratch(tokens * heads * d)
-        let k = try scratch(tokens * kvHeads * d)
-        let gate = try scratch(tokens * heads)
+        let combined = prepared && tokens == 1 && batch == nil && h == 2048 && d == 128
+            && heads == 16 && kvHeads == 4 && ctx.device.supportsFamily(.apple10)
+            && qP.rows == h && kP.rows == 512 && vP.rows == 512 && gP.rows == heads
+            && qP.cols == h && kP.cols == h && vP.cols == h && gP.cols == h
+            && (precision == .int8 || (layer.type == "sliding_attention" && cacheMask != .max))
+        let q: MTLBuffer
+        let k: MTLBuffer
+        let compact = precision != .float32
+        let width = kvHeads * d
+        // Bind the row of each shared projection directly. Split attention
+        // uses its own local gate row, so keep the copy for that path.
+        let sliding = layer.type == "sliding_attention"
+        let visible = sliding ? min(startPos + 1, cfg.slidingWindow) : startPos + 1
+        let directRows = !compact && visible < 256 ? batch : nil
+        let gate = try directRows?.gate ?? scratch(tokens * heads)
+        let slidingCache = cacheMask != .max
+        let keyOutput = compact ? try scratch(tokens * width) : kCache
+        let kvStart = compact ? 0 : startPos
+        let valueOutput = compact || slidingCache ? try scratch(tokens * width) : vCache
+        let valueStart = slidingCache ? 0 : kvStart
         try mark("attn_in")
-        if tokens > 1 {
+        let tensorPrefill = tokens >= 32 && ctx.device.supportsFamily(.apple10)
+            && [qP, kP, vP, oP].allSatisfy { $0.rows % 32 == 0 && $0.cols % 64 == 0 }
+        if tensorPrefill {
+            let packed = try prefillActivation(x, cols: h, tokens: tokens)
+            q = try projectMPP(qP, packed: packed, tokens: tokens)
+            k = try projectMPP(kP, packed: packed, tokens: tokens)
+            let v = try projectMPP(vP, packed: packed, tokens: tokens)
+            // TensorOps writes complete 32-row tiles. Copy only valid cache rows.
+            try run("copy_rows", buffers: [(v, 0), (valueOutput, 1)],
+                    constants: [(UInt32(valueStart), 2), (UInt32(kvHeads * d), 3), (UInt32(tokens), 4)],
+                    threads: tokens * kvHeads * d)
+            try gP.runTokens(ctx, x: x, tokens: tokens, y: gate)
+        } else if tokens > 1 {
+            q = try scratch(tokens * heads * d)
+            k = try scratch(tokens * kvHeads * d)
             try qP.runTokens(ctx, x: x, tokens: tokens, y: q)
             try kP.runTokens(ctx, x: x, tokens: tokens, y: k)
-            try vP.runTokens(ctx, x: x, tokens: tokens, y: vCache, yOffset: startPos * kvHeads * d * 4)
+            try vP.runTokens(ctx, x: x, tokens: tokens, y: valueOutput, yOffset: valueStart * width * 4)
             try gP.runTokens(ctx, x: x, tokens: tokens, y: gate)
+        } else if let batch {
+            q = batch.q
+            k = batch.k
+            try copyRows(batch.v, row, into: valueOutput, width: width, destination: valueStart)
+            if directRows == nil { try copyRows(batch.gate, row, into: gate, width: heads) }
         } else {
-            try qP.run(ctx, x: x, y: q)
-            try kP.run(ctx, x: x, y: k)
-            try vP.run(ctx, x: x, y: vCache, yOffset: startPos * kvHeads * d * 4)
-            try gP.run(ctx, x: x, y: gate)
+            q = try scratch(heads * d)
+            k = try scratch(kvHeads * d)
+            if combined {
+                let a = qP.mppBuffers, b = kP.mppBuffers, c = vP.mppBuffers, g = gP.mppBuffers
+                try ctx.runGroups(ctx.pipeline("project_qkvg", in: "nvfp4_gemv"),
+                    buffers: [(x,0), (a.packed,1), (a.scales,2), (a.global,3), (q,4),
+                              (b.packed,5), (b.scales,6), (b.global,7), (k,8),
+                              (c.packed,9), (c.scales,10), (c.global,11), (valueOutput,12),
+                              (g.packed,13), (g.scales,14), (g.global,15), (gate,16)],
+                    groups: (h + 2 * width + heads) / 4, threadsPerGroup: 128)
+            } else {
+                try qP.run(ctx, x: x, y: q)
+                try kP.run(ctx, x: x, y: k)
+                try vP.run(ctx, x: x, y: valueOutput, yOffset: valueStart * width * 4)
+                try gP.run(ctx, x: x, y: gate)
+            }
         }
         // attention_cache applies the sigmoid to the gate itself.
 
-        let sliding = layer.type == "sliding_attention"
         let theta = sliding ? cfg.slidingRopeTheta : cfg.fullRopeTheta
         let rotated = sliding ? d / 2 : Int(Float(d) * cfg.fullPartialRotary) / 2
         let qr = try scratch(tokens * heads * d)
-        try run("norm_rope_heads",
-                buffers: [(q, 0), (qN, 1), (qr, 2)],
-                constants: [
-                    (UInt32(heads), 3), (UInt32(d), 4), (UInt32(rotated), 7),
-                    (UInt32(startPos), 8), (UInt32(heads), 9), (UInt32(0), 10),
-                ],
-                floats: [(cfg.normEps, 5), (theta, 6)],
-                groups: tokens * heads, threadsPerGroup: 128)
-        try run("norm_rope_heads",
-                buffers: [(k, 0), (kN, 1), (kCache, 2)],
-                constants: [
-                    (UInt32(kvHeads), 3), (UInt32(d), 4), (UInt32(rotated), 7),
-                    (UInt32(startPos), 8), (UInt32(kvHeads), 9), (UInt32(startPos), 10),
-                ],
-                floats: [(cfg.normEps, 5), (theta, 6)],
-                groups: tokens * kvHeads, threadsPerGroup: 128)
+        if combined {
+            try run("prepare_qkv", library: "lfm3_prepare", buffers: [(q,0), (k,1), (valueOutput,2), (qN,3), (kN,4),
+                                            (qr,5), (keyOutput,6), (vCache,7), (kCache,8)],
+                    constants: [(UInt32(rotated),9), (UInt32(startPos),10), (cacheMask,11)],
+                    floats: [(cfg.normEps,12),(theta,13)], groups: 24, threadsPerGroup: 128)
+        } else {
+            try run("norm_rope_heads",
+                    buffers: [(qN, 1), (qr, 2)], slices: [(q, row * heads * d * 4, 0)],
+                    constants: [
+                        (UInt32(heads), 3), (UInt32(d), 4), (UInt32(rotated), 7),
+                        (UInt32(startPos), 8), (UInt32(heads), 9), (UInt32(0), 10), (UInt32.max, 11),
+                    ],
+                    floats: [(cfg.normEps, 5), (theta, 6)],
+                    groups: tokens * heads, threadsPerGroup: 128)
+            try run("norm_rope_heads",
+                    buffers: [(kN, 1), (keyOutput, 2)], slices: [(k, row * width * 4, 0)],
+                    constants: [
+                        (UInt32(kvHeads), 3), (UInt32(d), 4), (UInt32(rotated), 7),
+                        (UInt32(startPos), 8), (UInt32(kvHeads), 9), (UInt32(kvStart), 10), (cacheMask, 11),
+                    ],
+                    floats: [(cfg.normEps, 5), (theta, 6)],
+                    groups: tokens * kvHeads, threadsPerGroup: 128)
+            if slidingCache {
+                try run("copy_sliding_cache_rows", buffers: [(valueOutput, 0), (vCache, 1)],
+                        constants: [(UInt32(startPos), 2), (UInt32(width), 3), (cacheMask, 4)],
+                        threads: tokens * width)
+            } else if precision == .int8 {
+                try storeInt8(keyOutput, in: kCache, first: startPos * kvHeads, count: tokens * kvHeads)
+                try storeInt8(valueOutput, in: vCache, first: startPos * kvHeads, count: tokens * kvHeads)
+            } else if precision == .float16 {
+                let end = startPos + tokens
+                let padded = (end + 63) / 64 * 64 - startPos
+                try storeHalf(keyOutput, in: kCache, first: startPos * width,
+                              count: tokens * width, padded: padded * width)
+                try storeHalf(valueOutput, in: vCache, first: startPos * width,
+                              count: tokens * width, padded: padded * width)
+            }
+        }
         try mark("qk norm+rope")
 
-        let attn = try scratch(tokens * heads * d)
-        try run("attention_cache",
-                buffers: [(qr, 0), (kCache, 1), (vCache, 2), (gate, 3), (attn, 4)],
-                constants: [
-                    (UInt32(tokens), 5), (UInt32(startPos), 6), (UInt32(heads), 7),
-                    (UInt32(kvHeads), 8), (UInt32(d), 9), (UInt32(sliding ? 1 : 0), 11),
-                    (UInt32(cfg.slidingWindow), 12),
-                ],
-                floats: [(1 / sqrtf(Float(d)), 10)],
-                groups: tokens * heads, threadsPerGroup: 128)
+        let attn = try directRows?.result ?? scratch(tokens * heads * d)
+        let largest = sliding ? min(startPos + tokens, cfg.slidingWindow) : startPos + tokens
+        let apple10 = ctx.device.supportsFamily(.apple10)
+        let tiled = tokens >= 128 && startPos + tokens >= 512
+        if d == 128, tokens >= 32, apple10, #available(macOS 26.0, *),
+           tiled || (!sliding && (compact || largest > 4096 || (extended && tokens >= 128))) {
+            try longPrefillAttention(qr, keys: kCache, values: vCache, gate: gate, into: attn,
+                                     tokens: tokens, start: startPos, heads: heads, kvHeads: kvHeads,
+                                     precision: precision, window: sliding ? cfg.slidingWindow : 0, mask: cacheMask)
+        } else if compact || largest > 4096 || (tokens == 1 && d == 128 && visible >= 256 && apple10) {
+            let partialScratch = poolIndex
+            for row in 0..<tokens {
+                poolIndex = partialScratch
+                let end = startPos + row + 1
+                let count = sliding ? min(end, cfg.slidingWindow) : end
+                try splitCachedAttention(qr, keys: kCache, values: vCache, gate: gate, into: attn,
+                                         heads: heads, kvHeads: kvHeads, first: end - count,
+                                         count: count, row: row, precision: precision, cacheMask: cacheMask)
+            }
+        } else {
+            try run("attention_cache",
+                    buffers: [(qr, 0), (kCache, 1), (vCache, 2)],
+                    slices: [(gate, directRows != nil ? row * heads * 4 : 0, 3),
+                             (attn, directRows != nil ? row * heads * d * 4 : 0, 4)],
+                    constants: [
+                        (UInt32(tokens), 5), (UInt32(startPos), 6), (UInt32(heads), 7),
+                        (UInt32(kvHeads), 8), (UInt32(d), 9), (UInt32(sliding ? 1 : 0), 11),
+                        (UInt32(cfg.slidingWindow), 12),
+                        (tokens == 1 && d == 128 && apple10 ? 1 : 0, 13), (cacheMask, 14),
+                    ],
+                    floats: [(1 / sqrtf(Float(d)), 10)],
+                    groups: tokens * heads, threadsPerGroup: 128)
+        }
         try mark("attention")
+        if tensorPrefill {
+            let out = try projectMPP(oP, x: attn, tokens: tokens)
+            try mark("o_proj")
+            return out
+        }
+        if let batch {
+            if directRows == nil { try copyRows(attn, 0, into: batch.result, width: heads * d, destination: row) }
+            return batch.result
+        }
         let out = try scratch(tokens * h)
         if tokens > 1 {
             try oP.runTokens(ctx, x: attn, tokens: tokens, y: out)
@@ -795,9 +1217,114 @@ public final class LFM3GPUModel {
         return out
     }
 
+    private func splitCachedAttention(
+        _ query: MTLBuffer, keys: MTLBuffer, values: MTLBuffer, gate: MTLBuffer, into output: MTLBuffer,
+        heads: Int, kvHeads: Int, first: Int, count: Int, row: Int, precision: LFM3Session.FullAttentionCache, cacheMask: UInt32
+    ) throws {
+        let pair = precision != .float32 && (heads / kvHeads).isMultiple(of: 2) && count >= 8192
+        // On M5 the 16:4 INT8 path can share K/V loads once the 64-position
+        // tiles begin. Keep tile selection independent to preserve reduction order.
+        let quad = precision == .int8 && (heads / kvHeads).isMultiple(of: 4)
+            && (pair || (heads == 16 && kvHeads == 4 && count > 256))
+            && ctx.device.supportsFamily(.apple10)
+        let queriesPerGroup = quad ? 4 : (pair ? 2 : 1)
+        let tile = pair ? 512 : (count <= 256 ? 128 : (count <= 4096 ? 64 : 256))
+        let tiles = (count + tile - 1) / tile
+        let partial = try scratch(heads * tiles * 128)
+        let stats = try scratch(heads * tiles * 2)
+        let offset = row * heads * 128 * MemoryLayout<Float>.stride
+        let kernel: String
+        let library: String
+        switch precision {
+        case .int8:
+            kernel = quad ? "attention_gqa4_q8" : (pair ? "attention_gqa_q8" : "attention_q8")
+            library = "lfm3_gqa"
+        case .float16:
+            kernel = pair ? "attention_gqa_f16" : "attention_split_f16"
+            library = pair ? "lfm3_gqa" : "lfm3_ops"
+        case .float32:
+            kernel = cacheMask == .max ? "attention_split_online" : "attention_split_sliding"
+            library = "lfm3_ops"
+        }
+        let constants = [(UInt32(heads), 5), (UInt32(kvHeads), 6), (UInt32(first), 7),
+                         (UInt32(count), 8), (UInt32(tile), 9)]
+        try ctx.runGroups(ctx.pipeline(kernel, in: library),
+                          buffers: [(query, offset, 0), (keys, 0, 1), (values, 0, 2), (partial, 0, 3), (stats, 0, 4)],
+                          constants: cacheMask == .max ? constants : constants + [(cacheMask, 10)],
+                          groups: heads * tiles / queriesPerGroup, threadsPerGroup: 128)
+        try ctx.runGroups(ctx.pipeline("attention_split_reduce", in: "lfm3_ops"),
+                          buffers: [(partial, 0, 0), (stats, 0, 1),
+                                    (gate, row * heads * MemoryLayout<Float>.stride, 2), (output, offset, 3)],
+                          constants: [(UInt32(heads), 4), (UInt32(tiles), 5)],
+                          groups: heads, threadsPerGroup: 32)
+    }
+
+    private func longPrefillAttention(
+        _ query: MTLBuffer, keys: MTLBuffer, values: MTLBuffer, gate: MTLBuffer, into output: MTLBuffer,
+        tokens: Int, start: Int, heads: Int, kvHeads: Int, precision: LFM3Session.FullAttentionCache,
+        window: Int, mask: UInt32
+    ) throws {
+        let paddedQueries = (tokens + 15) / 16
+        let queryWidth = heads * 128
+        let kvWidth = kvHeads * 128
+        let first = window > 0 ? max(0, start - window + 1) : 0
+        let kvRows = start + tokens - first
+        let paddedKV = (kvRows + 63) / 64 * 64
+        let query16 = try scratch(paddedQueries * 16 * queryWidth / 2)
+        try storeHalf(query, in: query16, first: 0, count: tokens * queryWidth,
+                      padded: paddedQueries * 16 * queryWidth)
+        let keys16: MTLBuffer
+        let values16: MTLBuffer
+        if precision == .float16 {
+            keys16 = keys
+            values16 = values
+        } else {
+            keys16 = try scratch(paddedKV * kvWidth / 2)
+            values16 = try scratch(paddedKV * kvWidth / 2)
+            if precision == .int8 {
+                try unpackInt8(keys, into: keys16, count: kvRows * kvWidth, padded: paddedKV * kvWidth)
+                try unpackInt8(values, into: values16, count: kvRows * kvWidth, padded: paddedKV * kvWidth)
+            } else if window > 0 {
+                let pack = try ctx.pipeline("pack_prefill_kv_f16", in: "lfm3_ops")
+                try ctx.run(pack, buffers: [(keys, 0), (values, 1), (keys16, 2), (values16, 3)],
+                            constants: [(UInt32(first), 4), (UInt32(kvRows), 5), (UInt32(kvWidth), 6), (mask, 7)],
+                            threads: paddedKV * kvWidth)
+            } else {
+                try storeHalf(keys, in: keys16, first: 0, count: kvRows * kvWidth, padded: paddedKV * kvWidth)
+                try storeHalf(values, in: values16, first: 0, count: kvRows * kvWidth, padded: paddedKV * kvWidth)
+            }
+        }
+        let attention = try ctx.pipeline("attention_prefill", in: "lfm3_prefill", metal4: true)
+        try ctx.runGroups(attention, buffers: [(query16, 0), (keys16, 1), (values16, 2), (gate, 3), (output, 4)],
+                          constants: [(UInt32(tokens), 5), (UInt32(start - first), 6),
+                                      (UInt32(heads), 7), (UInt32(kvHeads), 8), (UInt32(window), 9)],
+                          groups: paddedQueries * heads, threadsPerGroup: 32)
+    }
+
+    private func storeHalf(
+        _ source: MTLBuffer, in destination: MTLBuffer, first: Int, count: Int, padded: Int
+    ) throws {
+        let cast = try ctx.pipeline("cache_rows_f16", in: "lfm3_ops")
+        try ctx.run(cast, buffers: [(source, 0, 0), (destination, first * MemoryLayout<Float16>.stride, 1)],
+                    constants: [(UInt32(count), 2)], threads: padded)
+    }
+
+    private func storeInt8(_ source: MTLBuffer, in destination: MTLBuffer, first: Int, count: Int) throws {
+        let pack = try ctx.pipeline("cache_pack_q8", in: "lfm3_gqa")
+        try ctx.runGroups(pack, buffers: [(source, 0), (destination, 1)],
+                          constants: [(UInt32(first), 2)], groups: count, threadsPerGroup: 32)
+    }
+
+    private func unpackInt8(_ source: MTLBuffer, into destination: MTLBuffer, count: Int, padded: Int) throws {
+        let unpack = try ctx.pipeline("cache_unpack_q8", in: "lfm3_gqa")
+        try ctx.run(unpack, buffers: [(source, 0), (destination, 1)],
+                    constants: [(UInt32(count / 4), 2)], threads: padded / 4)
+    }
+
     // MARK: - Ops
 
     private var mppPipeline: MTLComputePipelineState?
+    private var wideMPPPipeline: MTLComputePipelineState?
 
     /// Fused NVFP4 projection with cooperative FP32 accumulation (BK=64).
     private static let mppPrefillSource = """
@@ -828,15 +1355,18 @@ public final class LFM3GPUModel {
                            uint tgid [[threadgroup_position_in_grid]],
                            uint tid [[thread_position_in_threadgroup]],
                            uint tgsize [[threads_per_threadgroup]]) {
-        constexpr int s = 32;
+        constexpr int s = 32, M = QUERY_ROWS;
         constexpr int bk = 64;
         const int K = int(Kc), N = int(Nc);
-        const uint tm = tgid % tilesM, tn = tgid / tilesM;
+        // SIMD groups in the threadgroup take distinct query rows and
+        // cooperatively unpack one shared block of weights per K step.
+        const uint tm = (tgid % tilesM) * (tgsize / 32) + tid / 32;
+        const uint tn = tgid / tilesM;
         threadgroup bfloat wTile[s][bk];
-        auto a0 = tensor(A + tm * s * K, dextents<int, 2>{bk, s}, array<int, 2>{1, K});
+        auto a0 = tensor(A + tm * M * K, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
         auto b = tensor(&wTile[0][0], dextents<int, 2>{bk, s}, array<int, 2>{1, bk});
-        auto c = tensor(C + yOffset + tm * s * N + tn * s, dextents<int, 2>{s, s}, array<int, 2>{1, N});
-        constexpr auto desc = matmul2d_descriptor(s, s, bk, false, true, false,
+        auto c = tensor(C + yOffset + tm * M * N + tn * s, dextents<int, 2>{s, M}, array<int, 2>{1, N});
+        constexpr auto desc = matmul2d_descriptor(M, s, bk, false, true, false,
                                                    matmul2d_descriptor::mode::multiply_accumulate);
         matmul2d<desc, execution_simdgroup> op;
         auto acc = op.get_destination_cooperative_tensor<decltype(a0), decltype(b), float>();
@@ -858,7 +1388,7 @@ public final class LFM3GPUModel {
                 }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            auto a = tensor(A + tm * s * K + k0, dextents<int, 2>{bk, s}, array<int, 2>{1, K});
+            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
             op.run(a, b, acc);
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
@@ -866,47 +1396,69 @@ public final class LFM3GPUModel {
     }
     """
 
-    private func mppPrefillPSO() throws -> MTLComputePipelineState {
-        if let existing = mppPipeline { return existing }
+    private func mppPrefillPSO(wide: Bool) throws -> MTLComputePipelineState {
+        if let existing = wide ? wideMPPPipeline : mppPipeline { return existing }
         let options = MTLCompileOptions()
         if #available(macOS 26.0, *) {
             options.languageVersion = .version4_0
         } else {
             throw MetalEngineError.commandBufferFailed
         }
-        let library = try ctx.device.makeLibrary(source: Self.mppPrefillSource, options: options)
+        let source = "#define QUERY_ROWS \(wide ? 64 : 32)\n" + Self.mppPrefillSource
+        let library = try ctx.device.makeLibrary(source: source, options: options)
         guard let fn = library.makeFunction(name: "proj_nvfp4") else {
             throw MetalEngineError.functionNotFound("proj_nvfp4")
         }
         let pso = try ctx.device.makeComputePipelineState(function: fn)
-        mppPipeline = pso
+        if wide { wideMPPPipeline = pso } else { mppPipeline = pso }
         return pso
     }
 
     /// TensorOps NVFP4 projection over `tokens` rows. Returns a buffer of
     /// ceil(tokens/32)*32 rows; the first `tokens` rows are valid.
-    private func projectMPP(
-        _ linear: NVFP4Linear, x: MTLBuffer, tokens: Int, yOffset: Int = 0, into: MTLBuffer? = nil
-    ) throws -> MTLBuffer {
-        precondition(linear.rows % 32 == 0)
+    private func prefillActivation(_ x: MTLBuffer, cols: Int, tokens: Int) throws -> MTLBuffer {
         let mp = (tokens + 31) / 32 * 32
-        let pso = try mppPrefillPSO()
+        let packed = try scratch(mp * cols / 2)
+        try run("f32_to_bf16", buffers: [(x, 0), (packed, 1)],
+                constants: [(UInt32(tokens * cols), 2)], threads: mp * cols)
+        return packed
+    }
+
+    private func projectMPP(_ linear: NVFP4Linear, x: MTLBuffer, tokens: Int) throws -> MTLBuffer {
+        let packed = try prefillActivation(x, cols: linear.cols, tokens: tokens)
+        return try projectMPP(linear, packed: packed, tokens: tokens)
+    }
+
+    private func projectMPP(_ linear: NVFP4Linear, packed: MTLBuffer, tokens: Int) throws -> MTLBuffer {
+        precondition(linear.rows % 32 == 0 && linear.cols % 64 == 0)
+        let mp = (tokens + 31) / 32 * 32
+        // Reuse the unpacked weight tile for twice as many query rows on M5.
+        // Only use complete 64-row tiles, preserving the existing 32-row padding.
+        let wide = mp.isMultiple(of: 64) && ctx.device.supportsFamily(.apple10)
+        // Share only complete tiles. All SIMD groups must reach both barriers,
+        // including when the last 32-row tile has zero-padded activations.
+        let simdGroups = wide && mp.isMultiple(of: 256) ? 4 : (wide && mp.isMultiple(of: 128) ? 2 : 1)
+        let rowTiles = mp / (wide ? 64 : 32) / simdGroups
+        let pso = try mppPrefillPSO(wide: wide)
         let w = linear.mppBuffers
-        let packed = try scratch(mp * linear.cols / 2)   // bytes = mp*cols*2
-        memset(packed.contents(), 0, mp * linear.cols * 2)
-        try run("f32_to_bf16", buffers: [(x, 0), (packed, 1)], threads: tokens * linear.cols)
-        let y = try into ?? scratch(mp * linear.rows)
+        let y = try scratch(mp * linear.rows)
         try ctx.runGroups(
             pso,
             buffers: [(w.packed, 0, 0), (w.scales, 0, 1), (w.global, 0, 2), (packed, 0, 3), (y, 0, 4)],
             constants: [
                 (UInt32(linear.cols), 5), (UInt32(linear.rows), 6),
-                (UInt32(mp / 32), 7), (UInt32(yOffset), 8),
+                (UInt32(rowTiles), 7), (UInt32(0), 8),
             ],
-            groups: (mp / 32) * (linear.rows / 32),
-            threadsPerGroup: 32
+            groups: rowTiles * (linear.rows / 32),
+            threadsPerGroup: simdGroups * 32
         )
         return y
+    }
+
+    private func fusedResidualNorm(_ x: MTLBuffer, _ post: MTLBuffer, _ hidden: MTLBuffer,
+                                   _ norm: MTLBuffer, _ out: MTLBuffer) throws {
+        try run("rms_residual_norm", buffers: [(x, 0), (post, 1), (hidden, 2), (norm, 3), (out, 4)],
+                floats: [(config.normEps, 5)], groups: 1, threadsPerGroup: 128)
     }
 
     private func rmsRows(x: MTLBuffer, w: MTLBuffer, out: MTLBuffer, rows: Int, n: Int) throws {
@@ -948,16 +1500,18 @@ public final class LFM3GPUModel {
     }
 
     private func run(
-        _ function: String,
+        _ function: String, library: String = "lfm3_ops",
         buffers: [(MTLBuffer, Int)],
+        slices: [(MTLBuffer, Int, Int)] = [],
         constants: [(UInt32, Int)] = [],
         floats: [(Float, Int)] = [],
         threads: Int? = nil,
         groups: Int? = nil,
         threadsPerGroup: Int = 128
     ) throws {
-        let pso = try ctx.pipeline(function, in: "lfm3_ops")
+        let pso = try ctx.pipeline(function, in: library)
         var all = buffers.map { (buffer: $0.0, offset: 0, index: $0.1) }
+        if !slices.isEmpty { all.append(contentsOf: slices) }
         for (value, index) in floats {
             all.append((buffer: try scalarBuffer(value), offset: 0, index: index))
         }
@@ -1004,5 +1558,312 @@ public final class LFM3GPUModel {
     private func read(_ buffer: MTLBuffer, count: Int) -> [Float] {
         let p = buffer.contents().bindMemory(to: Float.self, capacity: count)
         return Array(UnsafeBufferPointer(start: p, count: count))
+    }
+}
+
+// Keep per-request attention state disjoint. Projection weights, activations
+// and the command buffer belong to the model's single serial executor.
+extension LFM3GPUModel {
+    private func projectBatch(_ w: NVFP4Linear, _ x: MTLBuffer, _ count: Int) throws -> MTLBuffer {
+        let y = try scratch(w.rows * count)
+        let b = w.mppBuffers
+        let full = count == 4 && w.rows.isMultiple(of: 2)
+        let threads = w.rows == config.vocabSize ? 256 : 128
+        let outputs = threads / 16
+        try ctx.runGroups(ctx.pipeline(full ? "gemv_nvfp4_four" : "gemv_nvfp4_batch", in: "nvfp4_gemv"),
+            buffers: [(b.packed, 0), (b.scales, 1), (b.global, 2), (x, 3), (y, 4)],
+            constants: [(UInt32(w.rows), 5), (UInt32(w.cols), 6), (UInt32(count), 7)],
+            groups: (w.rows + outputs - 1) / outputs, threadsPerGroup: threads)
+        return y
+    }
+
+    private struct BatchProjections {
+        let q, k, v, gate, result: MTLBuffer
+    }
+
+    private func copyRows(_ source: MTLBuffer, _ row: Int, into out: MTLBuffer,
+                           width: Int, destination: Int = 0, count: Int = 1) throws {
+        try ctx.run(ctx.pipeline("copy_rows", in: "lfm3_ops"),
+                    buffers: [(source, row * width * 4, 0), (out, 0, 1)],
+                    constants: [(UInt32(destination), 2), (UInt32(width), 3), (UInt32(count), 4)], threads: width * count)
+    }
+
+    private func batchedOperator(_ layer: GPULayer, index: Int, rows: [LFM3Session],
+                                 input: MTLBuffer) throws -> MTLBuffer {
+        let count = rows.count, h = config.hiddenSize
+        if let up = layer.inProj, let down = layer.outProj, let kernel = layer.convKernel {
+            let p = try projectBatch(up, input, count)
+            let g = try scratch(h * count)
+            for (i, session) in rows.enumerated() {
+                try ctx.run(ctx.pipeline("conv_chunk", in: "lfm3_ops"),
+                    buffers: [(p, i * 3 * h * 4, 0), (session.convHistory[index]!, 0, 1),
+                              (kernel, 0, 2), (g, i * h * 4, 3)],
+                    constants: [(1, 4), (UInt32(h), 5), (UInt32(config.convLCache), 6)], threads: h)
+            }
+            return try projectBatch(down, g, count)
+        }
+        // The per-sequence path retains RoPE, cache types, window and split
+        // attention choices, even when positions differ or the ring wraps.
+        guard let q = layer.qProj, let k = layer.kProj, let v = layer.vProj,
+              let gate = layer.gateProj, let o = layer.oProj else { throw MetalEngineError.commandBufferFailed }
+        let batch = try BatchProjections(q: projectBatch(q, input, count), k: projectBatch(k, input, count),
+                                         v: projectBatch(v, input, count), gate: projectBatch(gate, input, count),
+                                         result: scratch(count * q.rows))
+        // One dispatch for all Q/K rotations and V writes, then one for attention.
+        // Outside the short, uncompressed prefix use the existing per-session path.
+        let sliding = layer.type == "sliding_attention"
+        if (2...4).contains(count), config.headDim == 128, let qw = layer.qNorm, let kw = layer.kNorm,
+           rows.allSatisfy({ $0.position < 255 &&
+               (sliding ? $0.position < config.slidingWindow && UInt32($0.position) <= $0.slidingCacheMask
+                        : $0.fullAttentionCache == .float32) }) {
+            let heads = config.numHeads, kv = config.numKVHeads
+            let rotated = sliding ? 64 : Int(128 * config.fullPartialRotary) / 2
+            let theta = sliding ? config.slidingRopeTheta : config.fullRopeTheta
+            let qr = try scratch(count * heads * 128)
+            var caches: [(MTLBuffer, Int)] = []
+            var positions: [(UInt32, Int)] = [(UInt32(heads), 14), (UInt32(kv), 15)]
+            for (i, session) in rows.enumerated() {
+                caches.append((session.kCache[index]!, 6+i))
+                caches.append((session.vCache[index]!, 10+i))
+                positions.append((UInt32(session.position), 19+i))
+            }
+            // Both kernels expose four cache slots, but the dispatch below
+            // launches only live rows. Bind distinct unused buffers so these
+            // slots never alias a live request's writable cache.
+            for i in count..<4 {
+                caches.append((try scratch(1), 6+i))
+                caches.append((try scratch(1), 10+i))
+                positions.append((0, 19+i))
+            }
+            try ctx.runGroups(ctx.pipeline("prepare_four", in: "lfm3_ops"),
+                buffers: [(batch.q,0), (batch.k,1), (batch.v,2), (qw,3), (kw,4), (qr,5)] + caches,
+                constants: positions + [(UInt32(rotated),16), (config.normEps.bitPattern,17), (theta.bitPattern,18)],
+                groups: count * (heads + kv), threadsPerGroup: 128)
+            try ctx.runGroups(ctx.pipeline("attend_four", in: "lfm3_ops"),
+                buffers: [(qr,0), (batch.gate,1), (batch.result,2)] + caches,
+                constants: positions + [((1 / sqrtf(128)).bitPattern,16)],
+                groups: count * heads, threadsPerGroup: 128)
+            return try projectBatch(o, batch.result, count)
+        }
+        let next = poolIndex
+        for (i, session) in rows.enumerated() {
+            poolIndex = next
+            let sliding = layer.type == "sliding_attention"
+            _ = try attentionCached(layer, input, 1, startPos: session.position,
+                                    extended: session.maxContext > 4096,
+                                    precision: sliding ? .float32 : session.fullAttentionCache,
+                                    cacheMask: sliding ? session.slidingCacheMask : .max,
+                                    k: session.kCache[index]!, v: session.vCache[index]!,
+                                    batch: batch, row: i)
+        }
+        poolIndex = next
+        return try projectBatch(o, batch.result, count)
+    }
+
+    private func batchSelections(_ norm: MTLBuffer, count n: Int, suppressing: [UInt32]) throws -> [MTLBuffer] {
+        let h = config.hiddenSize
+        let logits: MTLBuffer
+        if let fastHead {
+            logits = try projectBatch(fastHead, norm, n)
+        } else {
+            logits = try scratch(n * config.vocabSize)
+            try ctx.runGroups(ctx.pipeline("lm_head_bf16_batch", in: "lfm3_ops"),
+                              buffers: [(embedding, embeddingOffset, 0), (norm, 0, 1), (logits, 0, 2)],
+                              constants: [(UInt32(h), 3), (UInt32(n), 4), (UInt32(config.vocabSize), 5)],
+                              groups: config.vocabSize, threadsPerGroup: 128)
+        }
+        var selections: [MTLBuffer] = []
+        for i in 0..<n {
+            selections.append(try encodeArgmax(logits, suppressing: suppressing, row: i))
+        }
+        return selections
+    }
+
+    /// Fresh short prompts share the FFN and vocabulary projection. Single-token
+    /// prompts stay on GEMV, and long ones retain the chunked prefill path.
+    func startPrompts(_ prompts: [[Int]], sessions: [LFM3Session], suppressing: [UInt32]) throws -> [Int] {
+        let n = sessions.count, h = config.hiddenSize
+        precondition(n == prompts.count && (1...4).contains(n))
+        guard n > 1, ctx.device.supportsFamily(.apple10) else {
+            return try zip(prompts, sessions).map {
+                Int(try forward(tokenIDs: $0, session: $1, argmaxOnly: true, suppressing: suppressing)[0])
+            }
+        }
+        let spans = Array(zip(sessions, prompts.map(\.count)))
+        let ids = prompts.flatMap { $0 }
+        defer { ctx.discardBatch() }
+        poolIndex = 0
+        perOp = false
+        let x = try scratch(h * ids.count)
+        let input = try scratch(ids.count)
+        let p = input.contents().assumingMemoryBound(to: UInt32.self)
+        for i in ids.indices { p[i] = UInt32(ids[i]) }
+        try ctx.beginBatch()
+        try ctx.run(ctx.pipeline("embed_lookup", in: "lfm3_ops"),
+                    buffers: [(embedding, embeddingOffset, 0), (input, 0, 1), (x, 0, 2)],
+                    constants: [(UInt32(h), 3)], threads: h * ids.count)
+        for (i, layer) in layers.enumerated() {
+            poolIndex = 1
+            try apply(layer, index: i, hidden: x, tokens: ids.count, dump: nil, prompts: spans)
+        }
+        poolIndex = 1
+        let last = try scratch(h * n)
+        var end = 0
+        for i in prompts.indices {
+            end += prompts[i].count
+            try copyRows(x, end - 1, into: last, width: h, destination: i)
+        }
+        let norm = try scratch(h * n)
+        try rmsRows(x: last, w: embeddingNormBuffer, out: norm, rows: n, n: h)
+        let selections = try batchSelections(norm, count: n, suppressing: suppressing)
+        lastGPUSeconds = try ctx.endBatch()
+        for (session, length) in spans { session.position += length }
+        return selections.map { Int(read($0, count: 2)[1]) }
+    }
+
+    /// Called only by the scheduler with independent, capacity-checked sessions.
+    func decodeStep(_ ids: [Int], sessions: [LFM3Session], suppressing: [UInt32]) throws -> [Int] {
+        let n = sessions.count, h = config.hiddenSize
+        precondition(n == ids.count && (1...4).contains(n))
+        if n == 1 || !ctx.device.supportsFamily(.apple10) {
+            return try zip(ids, sessions).map {
+                Int(try forward(tokenIDs: [$0], session: $1, argmaxOnly: true, suppressing: suppressing)[0])
+            }
+        }
+        defer { ctx.discardBatch() }
+        poolIndex = 0
+        perOp = false
+        let x = try scratch(h * n)
+        let idBuffer = try scratch(n)
+        for i in ids.indices { idBuffer.contents().storeBytes(of: UInt32(ids[i]), toByteOffset: i * 4, as: UInt32.self) }
+        try ctx.beginBatch()
+        try ctx.run(ctx.pipeline("embed_lookup", in: "lfm3_ops"),
+                    buffers: [(embedding, embeddingOffset, 0), (idBuffer, 0, 1), (x, 0, 2)],
+                    constants: [(UInt32(h), 3)], threads: h * n)
+        let norm = try scratch(n * h)
+        let first = poolIndex
+        var prefix: MTLCommandBuffer?
+        defer { prefix?.waitUntilCompleted() }
+        for (i, layer) in layers.enumerated() {
+            // Launch the first three layers while the CPU encodes the rest.
+            // Tracked resources on one queue keep scratch reuse ordered.
+            if i == 3 {
+                prefix = try ctx.submitPrefix()
+                try ctx.beginBatch()
+            }
+            poolIndex = first
+            try rmsRows(x: x, w: layer.operatorNorm, out: norm, rows: n, n: h)
+            let op = try batchedOperator(layer, index: i, rows: sessions, input: norm)
+            if let post = layer.postOperatorNorm {
+                try rmsRowsAdd(x: op, w: post, into: x, rows: n, n: h)
+            } else { try addInPlace(x, op, count: h * n) }
+            poolIndex = first
+            try rmsRows(x: x, w: layer.ffnNorm, out: norm, rows: n, n: h)
+            let ffn = config.intermediateSize
+            let act = try scratch(n * ffn)
+            let up = layer.w1.mppBuffers
+            let gate = layer.w3.mppBuffers
+            let kernel = n == 4 ? "gemv_nvfp4_four_gate" : "gemv_nvfp4_batch_gate"
+            try ctx.runGroups(ctx.pipeline(kernel, in: "nvfp4_gemv"),
+                buffers: [(up.packed, 0), (up.scales, 1), (up.global, 2), (norm, 3), (act, 4),
+                          (gate.packed, 8), (gate.scales, 9), (gate.global, 10)],
+                constants: [(UInt32(ffn), 5), (UInt32(h), 6), (UInt32(n), 7)],
+                groups: (ffn + 3) / 4, threadsPerGroup: 128)
+            let f = try projectBatch(layer.w2, act, n)
+            if let post = layer.postFFNNorm {
+                try rmsRowsAdd(x: f, w: post, into: x, rows: n, n: h)
+            } else { try addInPlace(x, f, count: h * n) }
+        }
+        poolIndex = first
+        try rmsRows(x: x, w: embeddingNormBuffer, out: norm, rows: n, n: h)
+        let selections = try batchSelections(norm, count: n, suppressing: suppressing)
+        lastGPUSeconds = try ctx.endBatch()
+        if let submitted = prefix {
+            submitted.waitUntilCompleted()
+            prefix = nil
+            if let error = submitted.error { throw error }
+            lastGPUSeconds += max(0, submitted.gpuEndTime - submitted.gpuStartTime)
+        }
+        for session in sessions { session.position += 1 }
+        return selections.map { Int(read($0, count: 2)[1]) }
+    }
+}
+
+extension LFM3GPUModel {
+    /// Single-stream greedy decode starting with an already selected input ID.
+    /// Each emitted ID (including a stop) is a prediction. Only consumed inputs
+    /// advance the session. Like forward(), use one serial caller per context.
+    /// Do not reenter the model from the callback. Discard the session on GPU failure.
+    public func decodePrepared(
+        from id: Int, session: LFM3Session, limit: Int,
+        suppressing: [UInt32], stop: Set<Int>, onToken: (Int) throws -> Void
+    ) throws {
+        precondition(session.engine === self && (0..<config.vocabSize).contains(id))
+        guard limit >= 0, limit <= session.maxContext - session.position else {
+            throw MetalEngineError.contextLimitExceeded(session.maxContext)
+        }
+        lastGPUSeconds = 0
+        guard limit > 0 else { return }
+        guard let input = ctx.buffer([UInt32(id)]) else { throw MetalEngineError.commandBufferFailed }
+        perOp = false
+        defer { ctx.discardBatch() }
+        var selection = try prepareToken(input, session, suppressing)
+        for step in 0..<limit {
+            let command = try ctx.submitPrefix()
+            session.position += 1
+            // Encode references only. No CPU writes to shared scratch and no
+            // second submission until the preceding GPU work has completed.
+            let pending = Result {
+                step + 1 < limit ? try prepareToken(input, session, suppressing) : nil
+            }
+            command.waitUntilCompleted()
+            if let error = command.error {
+                session.position -= 1
+                throw error
+            }
+            lastGPUSeconds += max(0, command.gpuEndTime - command.gpuStartTime)
+            let id = Int(selection.contents().load(fromByteOffset: 4, as: Float.self))
+            guard id >= 0 else { return }
+            try onToken(id)
+            guard !stop.contains(id), let next = try pending.get() else { return }
+            input.contents().storeBytes(of: UInt32(id), as: UInt32.self)
+            selection = next
+        }
+    }
+
+    private func prepareToken(
+        _ input: MTLBuffer, _ session: LFM3Session, _ suppressed: [UInt32]
+    ) throws -> MTLBuffer {
+        let h = config.hiddenSize
+        poolIndex = 0
+        let hidden = try scratch(h)
+        try ctx.beginBatch()
+        try ctx.run(ctx.pipeline("embed_lookup", in: "lfm3_ops"),
+                    buffers: [(embedding, embeddingOffset, 0), (input, 0, 1), (hidden, 0, 2)],
+                    constants: [(UInt32(h), 3)], threads: h)
+        // Reserve the second scratch slot across layers. Each FFN writes the
+        // next normalized input here, ending with the vocabulary projection.
+        let norm = try scratch(h)
+        let fuse = h == 2048 && ctx.device.supportsFamily(.apple10) && !layers.isEmpty
+            && layers.allSatisfy { $0.postFFNNorm != nil }
+        if fuse {
+            try rmsRows(x: hidden, w: layers[0].operatorNorm, out: norm, rows: 1, n: h)
+        }
+        for (i, layer) in layers.enumerated() {
+            poolIndex = fuse ? 2 : 1
+            try apply(layer, index: i, hidden: hidden, tokens: 1, dump: nil, session: session, prepared: true,
+                      preparedNorm: fuse ? norm : nil)
+        }
+        poolIndex = 2
+        if !fuse {
+            try rmsRows(x: hidden, w: embeddingNormBuffer, out: norm, rows: 1, n: h)
+        }
+        let logits = try scratch(config.vocabSize)
+        if let fastHead {
+            try fastHead.run(ctx, x: norm, y: logits)
+        } else {
+            try runBF16Head(norm, into: logits)
+        }
+        return try encodeArgmax(logits, suppressing: suppressed)
     }
 }
