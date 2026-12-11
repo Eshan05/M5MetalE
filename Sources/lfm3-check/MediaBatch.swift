@@ -16,6 +16,7 @@ private struct BatchReply: Encodable {
     let inputLengths: [Int]
     let generated: [[Int]]
     let sampleTimes: [[Double]]
+    let tokenTimesMS: [[Double]]?
     let preparedMS: Double
     let firstTokenMS: [Double?]
     let completedMS: [Double]
@@ -74,6 +75,7 @@ private final class MediaRunner {
         let start = DispatchTime.now().uptimeNanoseconds
         func ms() -> Double { Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6 }
         var lengths = [Int]()
+        var tokenTimes = CommandLine.arguments.contains("--token-times") ? [[Double]](repeating: [], count: n) : nil
         var times = [[Double]](repeating: [], count: n)
         for (index, request) in requests.enumerated() {
             let limit = request.limit ?? 64
@@ -141,13 +143,15 @@ private final class MediaRunner {
                 if let token = event.token {
                     if first[event.id] == nil { first[event.id] = elapsed }
                     output[event.id].append(token)
+                    tokenTimes?[event.id].append(elapsed)
                 }
                 if event.finished { end[event.id] = elapsed }
             }
             maxActive = max(maxActive, batch.activeCount)
         }
         return BatchReply(text: try output.map(tokenizer.decode), inputLengths: lengths, generated: output,
-                          sampleTimes: times, preparedMS: prepared, firstTokenMS: first, completedMS: end,
+                          sampleTimes: times, tokenTimesMS: tokenTimes,
+                          preparedMS: prepared, firstTokenMS: first, completedMS: end,
                           maxActive: maxActive, peakMB: measuredPeakMB())
     }
 }
