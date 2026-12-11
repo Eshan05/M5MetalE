@@ -118,7 +118,7 @@ def forward(pixels):
         op = conv_forward(normalized, i) if kind == "conv" else attention_forward(normalized, i, cos, sin)
         h = x + op
         x = h + mlp(rms(h, tensor(f"{P}layers.{i}.ffn_norm.weight")), i)
-    x = rms(x, tensor(P + "embedding_norm.weight"))
+    # The projector receives the final residual directly. Embedding RMSNorm belongs only after patchification.
     # projector
     m = "model.multi_modal_projector."
     x = layer_norm(x, tensor(m + "layer_norm.weight"), tensor(m + "layer_norm.bias"))

@@ -230,13 +230,74 @@ kernel void attention_bidir(device const float *q [[buffer(0)]],
     }
 }
 
-// Convert FP32 activations to BF16 with round-to-nearest-even.
-kernel void f32_to_bf16(device const float *src [[buffer(0)]],
-                       device ushort *dst [[buffer(1)]],
-                       uint i [[thread_position_in_grid]]) {
-    uint bits = as_type<uint>(src[i]);
-    bits += 0x7fffu + ((bits >> 16) & 1u);
-    dst[i] = ushort(bits >> 16);
+// Apple10, 64-wide heads, 128 lanes. Eight adjacent lanes read a key
+// contiguously and reduce its dot product without threadgroup traffic.
+kernel void attention_bidir_simd64(device const float4 *q [[buffer(0)]],
+                                   device const float4 *k [[buffer(1)]],
+                                   device const float *v [[buffer(2)]],
+                                   device float *out [[buffer(3)]],
+                                   constant uint &n [[buffer(4)]],
+                                   constant uint &heads [[buffer(5)]],
+                                   constant uint &kvHeads [[buffer(6)]],
+                                   constant float &scale [[buffer(8)]],
+                                   uint gid [[threadgroup_position_in_grid]],
+                                   uint tid [[thread_position_in_threadgroup]]) {
+    const uint head = gid % heads;
+    const uint kv = head / (heads / kvHeads);
+    const uint lane = tid % 8;
+    const float4 qLo = q[gid * 16 + lane];
+    const float4 qHi = q[gid * 16 + lane + 8];
+    threadgroup float scores[1024];
+    threadgroup float partial[4];
+    threadgroup float valueTail[64];
+
+    // Every SIMD lane executes the shuffle, including when the last key
+    // block is partial.
+    for (uint base = 0; base < n; base += 16) {
+        const uint key = base + tid / 8;
+        float score = 0.0f;
+        if (key < n) {
+            const uint offset = (key * kvHeads + kv) * 16 + lane;
+            score = dot(qLo, k[offset]) + dot(qHi, k[offset + 8]);
+        }
+        score += simd_shuffle_xor(score, 4);
+        score += simd_shuffle_xor(score, 2);
+        score += simd_shuffle_xor(score, 1);
+        if (lane == 0 && key < n) scores[key] = score * scale;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint warp = tid / 32;
+    const uint simdLane = tid % 32;
+    float localMax = -INFINITY;
+    for (uint key = tid; key < n; key += 128) localMax = max(localMax, scores[key]);
+    const float warpMax = simd_max(localMax);
+    if (simdLane == 0) partial[warp] = warpMax;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float maxScore = max(max(partial[0], partial[1]), max(partial[2], partial[3]));
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float localSum = 0.0f;
+    for (uint key = tid; key < n; key += 128) {
+        const float weight = exp(scores[key] - maxScore);
+        scores[key] = weight;
+        localSum += weight;
+    }
+    const float warpSum = simd_sum(localSum);
+    if (simdLane == 0) partial[warp] = warpSum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float sum = partial[0] + partial[1] + partial[2] + partial[3];
+
+    const uint column = tid % 64;
+    const uint begin = tid < 64 ? 0 : n / 2;
+    const uint end = tid < 64 ? n / 2 : n;
+    float value = 0.0f;
+    for (uint key = begin; key < end; ++key) {
+        value = fma(scores[key], v[(key * kvHeads + kv) * 64 + column], value);
+    }
+    if (tid >= 64) valueTail[column] = value;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 64) out[gid * 64 + column] = (value + valueTail[column]) / sum;
 }
 
 // LayerNorm over rows of `n` elements (biases included).

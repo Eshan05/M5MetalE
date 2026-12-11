@@ -12,6 +12,7 @@ public enum LFM3ImagePreprocess {
     public static let temporalPatch = 2
     public static let minPixels = 65536
     public static let maxPixels = 2097152
+    static let maxPatches = maxPixels / (patchSize * patchSize)
 
     public struct Prepared {
         public let pixels: [Float]
@@ -29,6 +30,15 @@ public enum LFM3ImagePreprocess {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw Failure.badImage
         }
+        return try decodeRGB(image)
+        #else
+        throw Failure.badImage
+        #endif
+    }
+
+    #if canImport(ImageIO)
+    /// Reuse the same RGB layout for decoded video frames and stills.
+    package static func decodeRGB(_ image: CGImage) throws -> (width: Int, height: Int, rgb: [UInt8]) {
         let width = image.width
         let height = image.height
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
@@ -46,26 +56,33 @@ public enum LFM3ImagePreprocess {
             rgb[i * 3 + 2] = rgba[i * 4 + 2]
         }
         return (width, height, rgb)
-        #else
-        throw Failure.badImage
-        #endif
     }
+    #endif
 
     public static func resizeGrid(height: Int, width: Int) -> (height: Int, width: Int) {
-        let factor = Double(patchSize * mergeSize)
-        var h = (Double(height) / factor).rounded(.toNearestOrEven) * factor
-        var w = (Double(width) / factor).rounded(.toNearestOrEven) * factor
-        let area = h * w
+        let factor = patchSize * mergeSize
+        let scaleUnit = Double(factor)
+        let cap = maxPixels / (factor * factor)
+        var rowBlocks = max(1, Int((Double(height) / scaleUnit).rounded(.toNearestOrEven)))
+        var columnBlocks = max(1, Int((Double(width) / scaleUnit).rounded(.toNearestOrEven)))
+        let area = Double(rowBlocks) * Double(columnBlocks) * scaleUnit * scaleUnit
         if area > Double(maxPixels) {
             let scale = (Double(height) * Double(width) / Double(maxPixels)).squareRoot()
-            h = max(factor, (Double(height) / scale / factor).rounded(.down) * factor)
-            w = max(factor, (Double(width) / scale / factor).rounded(.down) * factor)
+            rowBlocks = max(1, Int((Double(height) / scale / scaleUnit).rounded(.down)))
+            columnBlocks = max(1, Int((Double(width) / scale / scaleUnit).rounded(.down)))
         } else if area < Double(minPixels) {
             let scale = (Double(minPixels) / Double(height) / Double(width)).squareRoot()
-            h = (Double(height) * scale / factor).rounded(.up) * factor
-            w = (Double(width) * scale / factor).rounded(.up) * factor
+            rowBlocks = max(1, Int((Double(height) * scale / scaleUnit).rounded(.up)))
+            columnBlocks = max(1, Int((Double(width) * scale / scaleUnit).rounded(.up)))
         }
-        return (Int(h), Int(w))
+        // A minimum of one block on the shorter axis can overrun the
+        // target after rounding an unusually wide or tall source.
+        if rowBlocks >= columnBlocks {
+            rowBlocks = min(rowBlocks, max(1, cap / columnBlocks))
+        } else {
+            columnBlocks = min(columnBlocks, max(1, cap / rowBlocks))
+        }
+        return (rowBlocks * factor, columnBlocks * factor)
     }
 
     static func cubicWeight(_ x0: Double) -> Double {
@@ -102,32 +119,75 @@ public enum LFM3ImagePreprocess {
         UInt8(max(0, min(255, Int((v + 0.5).rounded(.down)))))
     }
 
+    // Each worker owns complete, disjoint output rows. concurrentPerform joins
+    // before the buffer borrow ends. Use workers only for input above the model pixel budget.
+    private static func writeRows(
+        _ output: inout [UInt8], width: Int, height: Int, parallel: Bool,
+        write: @Sendable (Int, UnsafeMutablePointer<UInt8>) -> Void
+    ) {
+        let stride = width * 3
+        precondition(output.count == stride * height)
+        guard !output.isEmpty else { return }
+        output.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let base = buffer.baseAddress!
+            let workers = parallel ? min(4, height) : 1
+            if workers == 1 {
+                for row in 0..<height { write(row, base + row * stride) }
+                return
+            }
+            DispatchQueue.concurrentPerform(iterations: workers) { i in
+                for row in (i * height / workers)..<((i + 1) * height / workers) {
+                    write(row, base + row * stride)
+                }
+            }
+        }
+    }
+
     /// Bicubic resample of an RGB image stored row-major [height][width][3].
     static func resizeBicubic(
         _ source: [UInt8], width: Int, height: Int, targetWidth: Int, targetHeight: Int
     ) -> [UInt8] {
-        var horizontal = [UInt8](repeating: 0, count: height * targetWidth * 3)
-        for (x, taps) in bicubicPlan(source: width, target: targetWidth).enumerated() {
-            for y in 0..<height {
-                for channel in 0..<3 {
-                    var value = 0.0
+        let parallel = width * height > maxPixels
+        var horizontal = source
+        if width != targetWidth {
+            horizontal = [UInt8](repeating: 0, count: height * targetWidth * 3)
+            let plan = bicubicPlan(source: width, target: targetWidth)
+            // Walk both buffers in row order and share each tap across RGB.
+            writeRows(&horizontal, width: targetWidth, height: height, parallel: parallel) { y, row in
+                let src = y * width * 3
+                for (x, taps) in plan.enumerated() {
+                    var r = 0.0, g = 0.0, b = 0.0
                     for tap in taps {
-                        value += Double(source[(y * width + tap.index) * 3 + channel]) * tap.weight
+                        let i = src + 3 * tap.index
+                        r += Double(source[i]) * tap.weight
+                        g += Double(source[i + 1]) * tap.weight
+                        b += Double(source[i + 2]) * tap.weight
                     }
-                    horizontal[(y * targetWidth + x) * 3 + channel] = roundedByte(value)
+                    let j = 3 * x
+                    row[j] = roundedByte(r)
+                    row[j + 1] = roundedByte(g)
+                    row[j + 2] = roundedByte(b)
                 }
             }
         }
+        if height == targetHeight { return horizontal }
+
         var output = [UInt8](repeating: 0, count: targetHeight * targetWidth * 3)
-        for (y, taps) in bicubicPlan(source: height, target: targetHeight).enumerated() {
+        let plan = bicubicPlan(source: height, target: targetHeight)
+        writeRows(&output, width: targetWidth, height: targetHeight, parallel: parallel) { [horizontal] y, row in
+            let taps = plan[y]
             for x in 0..<targetWidth {
-                for channel in 0..<3 {
-                    var value = 0.0
-                    for tap in taps {
-                        value += Double(horizontal[(tap.index * targetWidth + x) * 3 + channel]) * tap.weight
-                    }
-                    output[(y * targetWidth + x) * 3 + channel] = roundedByte(value)
+                var r = 0.0, g = 0.0, b = 0.0
+                for tap in taps {
+                    let i = (tap.index * targetWidth + x) * 3
+                    r += Double(horizontal[i]) * tap.weight
+                    g += Double(horizontal[i + 1]) * tap.weight
+                    b += Double(horizontal[i + 2]) * tap.weight
                 }
+                let j = 3 * x
+                row[j] = roundedByte(r)
+                row[j + 1] = roundedByte(g)
+                row[j + 2] = roundedByte(b)
             }
         }
         return output
@@ -136,7 +196,7 @@ public enum LFM3ImagePreprocess {
     /// Full pipeline from RGB pixels to the [patches, 1536] tensor.
     public static func prepare(rgb: [UInt8], width: Int, height: Int) -> Prepared {
         let (targetHeight, targetWidth) = resizeGrid(height: height, width: width)
-        let resized = resizeBicubic(
+        let resized = (width == targetWidth && height == targetHeight) ? rgb : resizeBicubic(
             rgb, width: width, height: height,
             targetWidth: targetWidth, targetHeight: targetHeight
         )
@@ -152,14 +212,15 @@ public enum LFM3ImagePreprocess {
                         let patchH = blockH + innerH
                         let patchW = blockW + innerW
                         for channel in 0..<3 {
-                            for time in 0..<temporalPatch {
-                                for y in 0..<patchSize {
-                                    for x in 0..<patchSize {
-                                        let px = resized[
-                                            ((patchH * patchSize + y) * targetWidth + patchW * patchSize + x) * 3 + channel
-                                        ]
-                                        let index = row * channels + (((channel * temporalPatch + time) * patchSize + y) * patchSize + x)
-                                        pixels[index] = Float(px) / 127.5 - 1
+                            // A still supplies identical pixels at both temporal offsets.
+                            let base = row * channels + channel * temporalPatch * patchSize * patchSize
+                            for y in 0..<patchSize {
+                                let src = ((patchH * patchSize + y) * targetWidth + patchW * patchSize) * 3 + channel
+                                for x in 0..<patchSize {
+                                    let value = Float(resized[src + x * 3]) / 127.5 - 1
+                                    let index = base + y * patchSize + x
+                                    for time in 0..<temporalPatch {
+                                        pixels[index + time * patchSize * patchSize] = value
                                     }
                                 }
                             }

@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Port of Ollama's `mlxrunner/model/lfm3/vision.go`: patchify, 14 hybrid
 /// layers (depthwise 3x3 conv or bidirectional GQA with per-head QK RMSNorm
-/// and axial 2D RoPE), embedding norm, then the projector
+/// and axial 2D RoPE), then the projector
 /// (LayerNorm -> 2x2 merge -> 4096 linear -> GELU -> 2048 linear).
 public final class LFM3VisionModel {
     public struct Config {
@@ -315,7 +315,7 @@ public final class LFM3VisionModel {
             let ffn = try mlp(try rms(h, "\(Self.prefix)layers.\(i).ffn_norm.weight"), layer: i)
             x = zip(h, ffn).map(+)
         }
-        x = try rms(x, Self.prefix + "embedding_norm.weight")
+        // The projector receives the final residual directly. Embedding RMSNorm belongs only after patchification.
         let p = "model.multi_modal_projector."
         x = try layerNorm(x, p + "layer_norm.weight", p + "layer_norm.bias")
         let merged = n / 4

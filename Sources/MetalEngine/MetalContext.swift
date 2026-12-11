@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import Darwin
 
 public enum MetalEngineError: Error, CustomStringConvertible {
     case noDevice
@@ -7,6 +8,10 @@ public enum MetalEngineError: Error, CustomStringConvertible {
     case shaderNotFound(String)
     case functionNotFound(String)
     case commandBufferFailed
+    case contextLimitExceeded(Int)
+    case imagePatchLimitExceeded(Int)
+    case unsupportedLongContext
+    case unsupportedPairedRows
 
     public var description: String {
         switch self {
@@ -15,6 +20,10 @@ public enum MetalEngineError: Error, CustomStringConvertible {
         case .shaderNotFound(let name): "Shader \(name).metal not found in bundle"
         case .functionNotFound(let name): "Function \(name) not found in library"
         case .commandBufferFailed: "Command buffer failed to create or encode"
+        case .contextLimitExceeded(let limit): "Input exceeds the \(limit)-token context limit"
+        case .imagePatchLimitExceeded(let limit): "Prepared image exceeds the \(limit)-patch limit of this vision path"
+        case .unsupportedPairedRows: "Multi-row projections require Apple GPU family 10 or later"
+        case .unsupportedLongContext: "Long context requires a 128-element attention head"
         }
     }
 }
@@ -29,13 +38,32 @@ public final class MetalContext {
     private var libraries: [String: MTLLibrary] = [:]
     private var pipelines: [String: MTLComputePipelineState] = [:]
 
-    public init() throws {
+    /// Experimental NVFP4 single-token projection schedules on Apple GPU family 10.
+    public enum ProjectionLayout: Sendable {
+        case standard, paired, fourRows
+    }
+
+    let projectionLayout: ProjectionLayout
+
+    public convenience init() throws {
+        try self.init(projectionLayout: .standard)
+    }
+
+    public convenience init(pairedRows: Bool) throws {
+        try self.init(projectionLayout: pairedRows ? .paired : .standard)
+    }
+
+    public init(projectionLayout: ProjectionLayout) throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw MetalEngineError.noDevice
         }
         guard let queue = device.makeCommandQueue() else {
             throw MetalEngineError.noCommandQueue
         }
+        if projectionLayout != .standard && !device.supportsFamily(.apple10) {
+            throw MetalEngineError.unsupportedPairedRows
+        }
+        self.projectionLayout = projectionLayout
         self.device = device
         self.queue = queue
     }
@@ -51,22 +79,31 @@ public final class MetalContext {
     }
 
     /// Compiles (once) a shader file into a library.
-    public func library(_ name: String) throws -> MTLLibrary {
-        if let cached = libraries[name] { return cached }
-        let source = try shaderSource(name)
+    public func library(_ name: String, metal4: Bool = false) throws -> MTLLibrary {
+        let key = metal4 ? "\(name):metal4" : name
+        if let cached = libraries[key] { return cached }
+        // Runtime-compiled sources have no filesystem include path.
+        let parts = name == "lfm3_prepare" ? ["lfm3_ops", "lfm3_gqa", name] : [name]
+        let source = try parts.map(shaderSource).joined(separator: "\n")
         let options = MTLCompileOptions()
         // Deterministic numerics first; revisit per-kernel if it costs speed.
         options.mathMode = .safe
+        if name == "nvfp4_gemv", projectionLayout == .fourRows {
+            options.preprocessorMacros = ["LFM_FOUR_ROWS": NSNumber(value: 1)]
+        }
+        if metal4, #available(macOS 26.0, *) { options.languageVersion = .version4_0 }
         let library = try device.makeLibrary(source: source, options: options)
-        libraries[name] = library
+        libraries[key] = library
         return library
     }
 
     /// Builds (once) a compute pipeline for `function` in shader file `libraryName`.
-    public func pipeline(_ function: String, in libraryName: String) throws -> MTLComputePipelineState {
-        let key = "\(libraryName):\(function)"
+    public func pipeline(
+        _ function: String, in libraryName: String, metal4: Bool = false
+    ) throws -> MTLComputePipelineState {
+        let key = "\(libraryName):\(function):\(metal4)"
         if let cached = pipelines[key] { return cached }
-        let library = try library(libraryName)
+        let library = try library(libraryName, metal4: metal4)
         guard let fn = library.makeFunction(name: function) else {
             throw MetalEngineError.functionNotFound(function)
         }
@@ -86,6 +123,35 @@ public final class MetalContext {
     public func buffer(bytes: UnsafeRawBufferPointer) -> MTLBuffer? {
         guard let base = bytes.baseAddress, bytes.count > 0 else { return nil }
         return device.makeBuffer(bytes: base, length: bytes.count, options: .storageModeShared)
+    }
+
+    /// Gives Metal ownership of a private, page-aligned file mapping.
+    /// Kernels bind at the returned offset and read only the tensor payload.
+    func mappedTensor(url: URL, offset: Int, bytes: Int, alignment: Int) -> (buffer: MTLBuffer, offset: Int)? {
+        guard offset >= 0, bytes > 0, offset.isMultiple(of: alignment) else { return nil }
+        let (end, overflow) = offset.addingReportingOverflow(bytes)
+        guard !overflow else { return nil }
+        let page = Int(getpagesize())
+        let pageStart = offset / page * page
+        let (rounded, roundingOverflow) = (end - pageStart).addingReportingOverflow(page - 1)
+        guard !roundingOverflow else { return nil }
+        let length = rounded / page * page
+
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var details = stat()
+        guard fstat(fd, &details) == 0, details.st_size >= end,
+              let address = mmap(nil, length, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, off_t(pageStart)),
+              address != MAP_FAILED else { return nil }
+        guard let buffer = device.makeBuffer(bytesNoCopy: address, length: length,
+                                              options: .storageModeShared, deallocator: { pointer, size in
+                                                  _ = munmap(pointer, size)
+                                              }) else {
+            munmap(address, length)
+            return nil
+        }
+        return (buffer, offset - pageStart)
     }
 
     /// Dispatches `repeats` copies of a 1-D compute pass and waits.
@@ -178,18 +244,48 @@ public final class MetalContext {
         batchEncoder = enc
     }
 
+    /// Submit an independent prefix on this same ordered queue. The caller
+    /// must drain it even if encoding the remaining layers fails.
+    func submitPrefix() throws -> MTLCommandBuffer {
+        guard let cb = batchCommandBuffer, let enc = batchEncoder else {
+            throw MetalEngineError.commandBufferFailed
+        }
+        enc.endEncoding()
+        batchEncoder = nil
+        batchCommandBuffer = nil
+        cb.commit()
+        return cb
+    }
+
     /// Ends the open batch, submits it and waits. Returns GPU seconds.
     @discardableResult
     public func endBatch() throws -> Double {
-        guard let cb = batchCommandBuffer, let enc = batchEncoder else { return 0 }
+        try endBatch(overlapping: nil)
+    }
+
+    // CPU-only work independent of GPU buffers. Always drain the submitted
+    // batch, including when synthesis throws, before releasing its scratch.
+    func endBatch(overlapping work: (() throws -> Void)?) throws -> Double {
+        guard let cb = batchCommandBuffer, let enc = batchEncoder else {
+            if work != nil { throw MetalEngineError.commandBufferFailed }
+            return 0
+        }
         enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
         batchEncoder = nil
         batchCommandBuffer = nil
+        cb.commit()
+        let result = work.map { Result(catching: $0) }
+        cb.waitUntilCompleted()
         if let error = cb.error { throw error }
+        try result?.get()
         let seconds = cb.gpuEndTime - cb.gpuStartTime
         return seconds > 0 ? seconds : 0
+    }
+
+    func discardBatch() {
+        batchEncoder?.endEncoding()
+        batchEncoder = nil
+        batchCommandBuffer = nil
     }
 
     private var batchEncoder: MTLComputeCommandEncoder?

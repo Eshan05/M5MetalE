@@ -17,12 +17,20 @@ public final class LFM3VisionGPUModel {
     public let config: Config
     public private(set) var lastGPUSeconds: Double = 0
     private var weightCache: [String: MTLBuffer] = [:]
-    private var mppPipeline: MTLComputePipelineState?
+    private var mppLibrary: MTLLibrary?
+    private var mppPipelines: [String: MTLComputePipelineState] = [:]
+    private let useSIMDAttention: Bool
+    private var scratchPool: [MTLBuffer] = []
+    private var scratchIndex = 0
 
-    public init(store: OllamaModel, ctx: MetalContext, config: Config = Config()) {
+    public init(
+        store: OllamaModel, ctx: MetalContext, config: Config = Config(),
+        useSIMDAttention: Bool = true
+    ) {
         self.store = store
         self.ctx = ctx
         self.config = config
+        self.useSIMDAttention = useSIMDAttention && ctx.device.supportsFamily(.apple10)
     }
 
     /// MPP TensorOps GEMM: C[M,N] = A[M,K] * B[K,N] with B in [N,K] layout.
@@ -41,13 +49,80 @@ public final class LFM3VisionGPUModel {
                      constant uint &Nc [[buffer(4)]],
                      constant uint &tilesM [[buffer(5)]],
                      uint tgid [[threadgroup_position_in_grid]]) {
-        constexpr int s = 32;
+        constexpr int m = 32, n = 64;
         const int K = int(Kc), N = int(Nc);
         const uint tm = tgid % tilesM, tn = tgid / tilesM;
-        auto a = tensor(A + tm * s * K, dextents<int, 2>{K, s}, array<int, 2>{1, K});
-        auto b = tensor(B + tn * s * K, dextents<int, 2>{K, s}, array<int, 2>{1, K});
-        auto c = tensor(C + tm * s * N + tn * s, dextents<int, 2>{s, s}, array<int, 2>{1, N});
-        constexpr auto desc = matmul2d_descriptor(s, s, dynamic_length_v<int>, false, true);
+        auto a = tensor(A + tm * m * K, dextents<int, 2>{K, m}, array<int, 2>{1, K});
+        auto b = tensor(B + tn * n * K, dextents<int, 2>{K, n}, array<int, 2>{1, K});
+        auto c = tensor(C + tm * m * N + tn * n, dextents<int, 2>{n, m}, array<int, 2>{1, N});
+        constexpr auto desc = matmul2d_descriptor(m, n, dynamic_length_v<int>, false, true);
+        matmul2d<desc, execution_simdgroup> op;
+        op.run(a, b, c);
+    }
+
+    kernel void vision_to_half(device const float *src [[buffer(0)]],
+                               device half *out [[buffer(1)]],
+                               uint i [[thread_position_in_grid]]) {
+        out[i] = half(src[i]);
+    }
+
+    kernel void vision_scores(device half *q [[buffer(0)]], device half *k [[buffer(1)]],
+                              device half *scores [[buffer(2)]], constant uint &n [[buffer(3)]],
+                              constant uint &heads [[buffer(4)]], constant uint &kvHeads [[buffer(5)]],
+                              uint gid [[threadgroup_position_in_grid]]) {
+        constexpr int tile = 32, d = 64;
+        const int tiles = int(n) / tile;
+        const int qRow = int(gid) % tiles * tile, kRow = int(gid) / tiles % tiles * tile;
+        const int head = int(gid) / (tiles * tiles), kv = head / int(heads / kvHeads);
+        auto a = tensor(q + (qRow * heads + head) * d, dextents<int, 2>{d, tile},
+                        array<int, 2>{1, int(heads) * d});
+        auto b = tensor(k + (kRow * kvHeads + kv) * d, dextents<int, 2>{d, tile},
+                        array<int, 2>{1, int(kvHeads) * d});
+        auto c = tensor(scores + (head * n + qRow) * n + kRow, dextents<int, 2>{tile, tile},
+                        array<int, 2>{1, int(n)});
+        constexpr auto desc = matmul2d_descriptor(tile, tile, d, false, true);
+        matmul2d<desc, execution_simdgroup> op;
+        op.run(a, b, c);
+    }
+
+    kernel void vision_probabilities(device half *scores [[buffer(0)]], constant uint &n [[buffer(1)]],
+                                     uint row [[threadgroup_position_in_grid]],
+                                     uint tid [[thread_position_in_threadgroup]]) {
+        device half *values = scores + row * n;
+        threadgroup float partial[4];
+        float maximum = -INFINITY;
+        for (uint i = tid; i < n; i += 128) maximum = max(maximum, float(values[i]));
+        maximum = simd_max(maximum);
+        if (tid % 32 == 0) partial[tid / 32] = maximum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        maximum = max(max(partial[0], partial[1]), max(partial[2], partial[3]));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float total = 0.0f;
+        for (uint i = tid; i < n; i += 128) total += exp((float(values[i]) - maximum) * 0.125f);
+        total = simd_sum(total);
+        if (tid % 32 == 0) partial[tid / 32] = total;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        total = partial[0] + partial[1] + partial[2] + partial[3];
+        for (uint i = tid; i < n; i += 128) {
+            values[i] = half(exp((float(values[i]) - maximum) * 0.125f) / total);
+        }
+    }
+
+    kernel void vision_values(device half *p [[buffer(0)]], device half *v [[buffer(1)]],
+                              device float *out [[buffer(2)]], constant uint &n [[buffer(3)]],
+                              constant uint &heads [[buffer(4)]], constant uint &kvHeads [[buffer(5)]],
+                              uint gid [[threadgroup_position_in_grid]]) {
+        constexpr int tile = 32, d = 64;
+        const int tiles = int(n) / tile;
+        const int row = int(gid) % tiles * tile, col = int(gid) / tiles % 2 * tile;
+        const int head = int(gid) / (tiles * 2), kv = head / int(heads / kvHeads);
+        auto a = tensor(p + (head * n + row) * n, dextents<int, 2>{int(n), tile},
+                        array<int, 2>{1, int(n)});
+        auto b = tensor(v + kv * d + col, dextents<int, 2>{tile, int(n)},
+                        array<int, 2>{1, int(kvHeads) * d});
+        auto c = tensor(out + (row * heads + head) * d + col, dextents<int, 2>{tile, tile},
+                        array<int, 2>{1, int(heads) * d});
+        constexpr auto desc = matmul2d_descriptor(tile, tile, dynamic_length_v<int>);
         matmul2d<desc, execution_simdgroup> op;
         op.run(a, b, c);
     }
@@ -84,10 +159,21 @@ public final class LFM3VisionGPUModel {
     // MARK: - Buffers
 
     private func scratch(_ floats: Int) throws -> MTLBuffer {
+        let index = scratchIndex
+        scratchIndex += 1
+        let bytes = floats * MemoryLayout<Float>.stride
+        if index < scratchPool.count, scratchPool[index].length >= bytes {
+            return scratchPool[index]
+        }
         guard let b = ctx.device.makeBuffer(
-            length: floats * MemoryLayout<Float>.stride,
+            length: bytes,
             options: .storageModeShared
         ) else { throw MetalEngineError.commandBufferFailed }
+        if index == scratchPool.count {
+            scratchPool.append(b)
+        } else {
+            scratchPool[index] = b
+        }
         return b
     }
 
@@ -134,10 +220,14 @@ public final class LFM3VisionGPUModel {
         try ctx.run(pso, buffers: all, constants: constants, threads: threads)
     }
 
-    /// y[t] = W x[t] for all tokens, tiled 8 tokens per weight read.
+    /// y[t] = W x[t] for all tokens. Uses TensorOps when the output rows tile
+    /// to 64; otherwise the scalar tiled GEMV.
     private func linear(
         _ x: MTLBuffer, tokens: Int, cols: Int, rows: Int, _ name: String
     ) throws -> MTLBuffer {
+        if rows % 64 == 0 {
+            return try linearMPP(x, tokens: tokens, cols: cols, rows: rows, name)
+        }
         let w = try weight(name)
         let y = try scratch(tokens * rows)
         if tokens > 1 {
@@ -168,6 +258,46 @@ public final class LFM3VisionGPUModel {
             threadsPerGroup: 128
         )
         return y
+    }
+
+    /// TensorOps dense projection: BF16 weights, FP32 output, padded rows.
+    private func linearMPP(
+        _ x: MTLBuffer, tokens: Int, cols: Int, rows: Int, _ name: String
+    ) throws -> MTLBuffer {
+        let packed = try bf16Activation(x, tokens: tokens, cols: cols)
+        return try project(packed, tokens: tokens, cols: cols, rows: rows, name)
+    }
+
+    /// Project an activation already in BF16 with zero padding to 32 rows.
+    private func project(
+        _ packed: MTLBuffer, tokens: Int, cols: Int, rows: Int, _ name: String
+    ) throws -> MTLBuffer {
+        let mp = (tokens + 31) / 32 * 32
+        guard rows.isMultiple(of: 64) else { throw MetalEngineError.commandBufferFailed }
+        let pso = try mppPipeline("proj")
+        let out = try scratch(mp * rows)
+        try ctx.runGroups(
+            pso,
+            buffers: [(packed, 0, 0), (try weight(name), 0, 1), (out, 0, 2)],
+            constants: [(UInt32(cols), 3), (UInt32(rows), 4), (UInt32(mp / 32), 5)],
+            groups: (mp / 32) * (rows / 64),
+            threadsPerGroup: 32
+        )
+        return out
+    }
+
+    private func mppPipeline(_ name: String) throws -> MTLComputePipelineState {
+        if let pso = mppPipelines[name] { return pso }
+        if mppLibrary == nil {
+            guard #available(macOS 26.0, *) else { throw MetalEngineError.commandBufferFailed }
+            let options = MTLCompileOptions()
+            options.languageVersion = .version4_0
+            mppLibrary = try ctx.device.makeLibrary(source: Self.mppSource, options: options)
+        }
+        guard let fn = mppLibrary?.makeFunction(name: name) else { throw MetalEngineError.functionNotFound(name) }
+        let pso = try ctx.device.makeComputePipelineState(function: fn)
+        mppPipelines[name] = pso
+        return pso
     }
 
     private func rms(_ x: MTLBuffer, weight name: String, rows: Int, n: Int) throws -> MTLBuffer {
@@ -212,9 +342,10 @@ public final class LFM3VisionGPUModel {
     ) throws -> MTLBuffer {
         let d = config.hidden / config.heads
         let p = "\(Self.prefix)layers.\(i).self_attn"
-        var q = try linear(x, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".q_proj.weight")
-        var k = try linear(x, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".k_proj.weight")
-        let v = try linear(x, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".v_proj.weight")
+        let packed = try bf16Activation(x, tokens: tokens, cols: config.hidden)
+        var q = try project(packed, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".q_proj.weight")
+        var k = try project(packed, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".k_proj.weight")
+        let v = try project(packed, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".v_proj.weight")
         q = try headNorm(q, weight: p + ".q_layernorm.weight", rows: tokens * config.heads, heads: config.heads, d: d)
         k = try headNorm(k, weight: p + ".k_layernorm.weight", rows: tokens * config.kvHeads, heads: config.kvHeads, d: d)
         let qr = try scratch(tokens * config.hidden)
@@ -226,7 +357,18 @@ public final class LFM3VisionGPUModel {
                 constants: [(UInt32(config.kvHeads), 2), (UInt32(width), 3), (UInt32(d), 4)],
                 floats: [(config.ropeTheta, 5)], threads: tokens * config.kvHeads)
         let attn = try scratch(tokens * config.hidden)
-        try runGroups("attention_bidir",
+        if usesStreamingAttention && tokens > 1024 {
+            try streamingAttention(qr, kr, v, into: attn, tokens: tokens)
+            return try linear(attn, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".out_proj.weight")
+        }
+        if useSIMDAttention && d == 64 && config.heads <= 16
+            && (768...1024).contains(tokens) && tokens % 32 == 0 {
+            try tensorAttention(qr, kr, v, into: attn, tokens: tokens)
+            return try linear(attn, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".out_proj.weight")
+        }
+        let attentionKernel = useSIMDAttention && d == 64 && (256...1024).contains(tokens)
+            ? "attention_bidir_simd64" : "attention_bidir"
+        try runGroups(attentionKernel,
                       buffers: [(qr, 0), (kr, 1), (v, 2), (attn, 3)],
                       constants: [
                           (UInt32(tokens), 4), (UInt32(config.heads), 5),
@@ -237,58 +379,76 @@ public final class LFM3VisionGPUModel {
         return try linear(attn, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".out_proj.weight")
     }
 
+    private var usesStreamingAttention: Bool {
+        useSIMDAttention && config.heads > 0 && config.hidden / config.heads == 64
+            && config.kvHeads > 0 && config.heads.isMultiple(of: config.kvHeads)
+    }
+
+    private func streamingAttention(_ q: MTLBuffer, _ k: MTLBuffer, _ v: MTLBuffer,
+                                    into out: MTLBuffer, tokens: Int) throws {
+        let padded = (tokens + 63) / 64 * 64
+        let kvWidth = config.kvHeads * 64
+        let cast = try ctx.pipeline("vision_pad_half", in: "vision_attention", metal4: true)
+        var packed: [MTLBuffer] = []
+        for (buffer, width) in [(q, config.hidden), (k, kvWidth), (v, kvWidth)] {
+            let half = try scratch(padded * width / 2)
+            try ctx.run(cast, buffers: [(buffer, 0), (half, 1)],
+                        constants: [(UInt32(tokens * width), 2)], threads: padded * width)
+            packed.append(half)
+        }
+        let pipeline = try ctx.pipeline("vision_online_attention", in: "vision_attention", metal4: true)
+        try ctx.runGroups(pipeline,
+                          buffers: [(packed[0], 0), (packed[1], 1), (packed[2], 2), (out, 3)],
+                          constants: [(UInt32(tokens), 4), (UInt32(config.heads), 5), (UInt32(config.kvHeads), 6)],
+                          groups: ((tokens + 15) / 16) * config.heads, threadsPerGroup: 32)
+    }
+
+    private func tensorAttention(_ q: MTLBuffer, _ k: MTLBuffer, _ v: MTLBuffer,
+                                 into out: MTLBuffer, tokens: Int) throws {
+        let kvWidth = config.kvHeads * 64
+        let cast = try mppPipeline("vision_to_half")
+        let q16 = try scratch(tokens * config.hidden / 2)
+        let k16 = try scratch(tokens * kvWidth / 2)
+        let v16 = try scratch(tokens * kvWidth / 2)
+        try ctx.run(cast, buffers: [(q, 0), (q16, 1)], threads: tokens * config.hidden)
+        try ctx.run(cast, buffers: [(k, 0), (k16, 1)], threads: tokens * kvWidth)
+        try ctx.run(cast, buffers: [(v, 0), (v16, 1)], threads: tokens * kvWidth)
+
+        let tiles = tokens / 32
+        let scores = try scratch(config.heads * tokens * tokens / 2)
+        let shape = [(UInt32(tokens), 3), (UInt32(config.heads), 4), (UInt32(config.kvHeads), 5)]
+        try ctx.runGroups(mppPipeline("vision_scores"),
+                          buffers: [(q16, 0), (k16, 1), (scores, 2)], constants: shape,
+                          groups: config.heads * tiles * tiles, threadsPerGroup: 32)
+        try ctx.runGroups(mppPipeline("vision_probabilities"),
+                          buffers: [(scores, 0)], constants: [(UInt32(tokens), 1)],
+                          groups: config.heads * tokens, threadsPerGroup: 128)
+        try ctx.runGroups(mppPipeline("vision_values"),
+                          buffers: [(scores, 0), (v16, 1), (out, 2)], constants: shape,
+                          groups: config.heads * tiles * 2, threadsPerGroup: 32)
+    }
+
     private func mlp(_ x: MTLBuffer, layer i: Int, tokens: Int) throws -> MTLBuffer {
         let d = config.hidden
         let f = config.intermediate
         let p = "\(Self.prefix)layers.\(i).feed_forward"
-        let activation = try bf16Activation(x, tokens: tokens)
-        let a = try mppUp(activation, tokens: tokens, weight: p + ".w1.weight")
-        let b = try mppUp(activation, tokens: tokens, weight: p + ".w3.weight")
-        let act = try scratch(tokens * f)
-        try run("swiglu", buffers: [(a, 0), (b, 1), (act, 2)], threads: tokens * f, in: "lfm3_ops")
-        return try linear(act, tokens: tokens, cols: f, rows: d, p + ".w2.weight")
+        let activation = try bf16Activation(x, tokens: tokens, cols: d)
+        let a = try project(activation, tokens: tokens, cols: d, rows: f, p + ".w1.weight")
+        let b = try project(activation, tokens: tokens, cols: d, rows: f, p + ".w3.weight")
+        let count = (tokens + 31) / 32 * 32 * f
+        let act = try scratch(count / 2)
+        try run("swiglu_bf16", buffers: [(a, 0), (b, 1), (act, 2)],
+                constants: [(UInt32(tokens * f), 3)], threads: count, in: "lfm3_ops")
+        return try project(act, tokens: tokens, cols: f, rows: d, p + ".w2.weight")
     }
 
     /// Casts x to BF16, zero-padded to a multiple of 32 rows.
-    private func bf16Activation(_ x: MTLBuffer, tokens: Int) throws -> MTLBuffer {
-        let k = config.hidden
+    private func bf16Activation(_ x: MTLBuffer, tokens: Int, cols: Int) throws -> MTLBuffer {
         let mp = (tokens + 31) / 32 * 32
-        let packed = try scratch(mp * k / 2)   // bytes = mp*k*2
-        memset(packed.contents(), 0, mp * k * 2)
-        try run("f32_to_bf16", buffers: [(x, 0), (packed, 1)], threads: tokens * k)
+        let packed = try scratch(mp * cols / 2)
+        try run("f32_to_bf16", buffers: [(x, 0), (packed, 1)],
+                constants: [(UInt32(tokens * cols), 2)], threads: mp * cols, in: "lfm3_ops")
         return packed
-    }
-
-    /// TensorOps up-projection of a prepared BF16 activation.
-    private func mppUp(_ activation: MTLBuffer, tokens: Int, weight name: String) throws -> MTLBuffer {
-        let n = config.intermediate
-        let mp = (tokens + 31) / 32 * 32
-        let pso: MTLComputePipelineState
-        if let existing = mppPipeline {
-            pso = existing
-        } else {
-            let options = MTLCompileOptions()
-            if #available(macOS 26.0, *) {
-                options.languageVersion = .version4_0
-            } else {
-                throw MetalEngineError.commandBufferFailed
-            }
-            let library = try ctx.device.makeLibrary(source: Self.mppSource, options: options)
-            guard let fn = library.makeFunction(name: "proj") else {
-                throw MetalEngineError.functionNotFound("proj")
-            }
-            pso = try ctx.device.makeComputePipelineState(function: fn)
-            mppPipeline = pso
-        }
-        let out = try scratch(mp * n)
-        try ctx.runGroups(
-            pso,
-            buffers: [(activation, 0, 0), (try weight(name), 0, 1), (out, 0, 2)],
-            constants: [(UInt32(config.hidden), 3), (UInt32(n), 4), (UInt32(mp / 32), 5)],
-            groups: (mp / 32) * (n / 32),
-            threadsPerGroup: 32
-        )
-        return out
     }
 
     // MARK: - Benchmarks
@@ -356,25 +516,32 @@ public final class LFM3VisionGPUModel {
         let n = height * width
         let d = config.hidden
         precondition(pixels.count == n * 1536)
-        // attention_bidir keeps scores in 4096 floats of threadgroup memory.
-        guard n <= 4096 else {
-            throw MetalEngineError.commandBufferFailed
-        }
+        let limit = usesStreamingAttention ? LFM3ImagePreprocess.maxPatches : 4096
+        guard n <= limit else { throw MetalEngineError.imagePatchLimitExceeded(limit) }
+        scratchIndex = 0
         try ctx.beginBatch()
+        defer { ctx.discardBatch() }
         let pixelBuffer = try buffer(pixels)
         var x = try linear(pixelBuffer, tokens: n, cols: 1536, rows: d, Self.prefix + "patchifier.weight")
         x = try rms(x, weight: Self.prefix + "embedding_norm.weight", rows: n, n: d)
+        // Only x crosses the layer boundary. The serial encoder keeps all
+        // accesses to GPU-written scratch in order.
+        let layerScratch = scratchIndex
         for (i, kind) in config.layerTypes.enumerated() {
+            scratchIndex = layerScratch
             let normalized = try rms(x, weight: "\(Self.prefix)layers.\(i).operator_norm.weight", rows: n, n: d)
             let op = kind == "conv"
                 ? try convBlock(normalized, layer: i, height: height, width: width, tokens: n)
                 : try attention(normalized, layer: i, height: height, width: width, tokens: n)
             try addInPlace(x, op, count: n * d)
+            // The residual is now in x. The FFN can reuse all operator temporaries.
+            scratchIndex = layerScratch
             let ffnIn = try rms(x, weight: "\(Self.prefix)layers.\(i).ffn_norm.weight", rows: n, n: d)
             let ffn = try mlp(ffnIn, layer: i, tokens: n)
             try addInPlace(x, ffn, count: n * d)
         }
-        x = try rms(x, weight: Self.prefix + "embedding_norm.weight", rows: n, n: d)
+        scratchIndex = layerScratch
+        // The projector receives the final residual directly. Embedding RMSNorm belongs only after patchification.
 
         let p = "model.multi_modal_projector."
         let normed = try scratch(n * d)

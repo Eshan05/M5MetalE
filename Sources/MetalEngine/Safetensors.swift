@@ -172,6 +172,8 @@ public final class MappedSafetensors {
         return info
     }
 
+    func fileOffset(_ info: Info) -> Int { dataStart + info.start }
+
     /// Borrowed bytes of one tensor; valid only inside `body`.
     public func withTensor<T>(
         _ name: String, _ body: (Info, UnsafeRawBufferPointer) throws -> T
