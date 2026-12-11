@@ -1,5 +1,9 @@
 # LFM3 Omni measurements on the M5 Air
 
+[December 14 release check](rerun-2026-12-14/) · [Recovered drivers, kernels and fresh replay](historical/)
+
+[Rebuild the published report or collect new measurements](repro/) with the pinned environment, benchmark inputs and archive checksums.
+
 [Four-row experiments](energy/fused.md) compare the post-fusion layouts and GPU handoff.
 
 [Feed-forward normalization and weight layout comparisons](ffn/) cover matched 4K and 32K prepared generation and isolated GPU timings.
@@ -16,13 +20,16 @@ MacBook Air, Apple M5 with 10 GPU cores and 24 GB unified memory, macOS 26.6, Sw
 
 ## Recheck the data
 
-From the checkout root, the first command needs only Python 3. The other two commands also need the recorded local checkpoint. Rescoring existing answers does not run inference.
+From the checkout root, the report and chart check need only Python 3. The last two commands also need the recorded local checkpoint. Rescoring existing answers does not run inference.
 
 ```sh
 python3 -B evals/m5-air/report.py
+python3 -B evals/m5-air/charts.py --check
 python3 -B evals/long-context/run.py score evals/m5-air/prepared.jsonl evals/long-context/results/ollama.jsonl
 python3 -B evals/opencode/verify.py -v
 ```
+
+Run [charts.py](charts.py) without `--check` to regenerate the four project README charts. The batch and speech charts use the [release summary](rerun-2026-12-14/summary.json). The media chart uses the [paired input records](rerun-2026-12-14/media.jsonl). The four-row chart also uses the nominal and warm start endurance records. The [historical report rebuild](repro/) covers the earlier endurance charts.
 
 The last command runs live worker and CLI tests. The scorer checks four short answers and required facts in three longer replies. It cannot certify all claims in a response. The fiction reply, for example, passes the required facts but introduces an unsupported literary attribution.
 

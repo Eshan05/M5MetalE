@@ -1,0 +1,451 @@
+{
+  "agent": {
+    "metal": {
+      "passed": 8,
+      "seconds": 11.26
+    },
+    "ollama": {
+      "passed": 8,
+      "seconds": 12.227
+    }
+  },
+  "batch": {
+    "burst-bf": {
+      "joined": {
+        "peakMB": 987.563376,
+        "tok_s": 272.6758252936761
+      },
+      "ollama": {
+        "peakMB": 2759.035616,
+        "tok_s": 257.1046823995393
+      }
+    },
+    "burst-nv": {
+      "joined": {
+        "peakMB": 1331.48016,
+        "tok_s": 333.83810676866705
+      },
+      "ollama": {
+        "peakMB": 2737.949384,
+        "tok_s": 261.79524121937516
+      }
+    },
+    "mixed-bf": {
+      "joined": {
+        "peakMB": 984.270192,
+        "tok_s": 211.27459236760077
+      },
+      "ollama": {
+        "peakMB": 2732.296952,
+        "tok_s": 198.6750561424958
+      }
+    }
+  },
+  "buildSHA256": "33c3a32d72560b8fc3c383b8f5a4b4a3f5a8dee32186804b204ea686e40d2ed0",
+  "cli": {
+    "bf16": {
+      "matches": 10,
+      "peakMB": 1257.0,
+      "tok_s": 88.17433950236605
+    },
+    "nvfp4": {
+      "matches": 10,
+      "peakMB": 1587.0,
+      "tok_s": 115.52262648030894
+    }
+  },
+  "concurrent": {
+    "maxActive": {
+      "four": [
+        3,
+        3
+      ],
+      "reordered": [
+        4,
+        4
+      ],
+      "two": [
+        2,
+        2
+      ],
+      "video": [
+        1,
+        1
+      ]
+    },
+    "native": {
+      "counts": [
+        56,
+        56
+      ],
+      "wall": 1.269709833955858
+    },
+    "ollama": {
+      "counts": [
+        55,
+        55
+      ],
+      "wall": 2.346286895510275
+    },
+    "sameIDs": 8
+  },
+  "decode": {
+    "both": {
+      "archivedMatches": 24,
+      "p95ms": 11.327,
+      "tok_s": 94.29355359760439
+    },
+    "sameIDs": 24,
+    "serial": {
+      "archivedMatches": 24,
+      "p95ms": 12.412,
+      "tok_s": 88.841675356011
+    }
+  },
+  "endurance": {
+    "lastTen": 94.16782800267275,
+    "lastTenDevice": {
+      "dominantState": "P12",
+      "dramW": 4.552223159542174,
+      "gpuCounterDisagreement": 9.484957382843717e-06,
+      "gpuMillijoulesPerToken": 107.00493994755692,
+      "gpuW": 10.066401277217377,
+      "seconds": 598.784792499966
+    },
+    "lastTenP95ms": 11.674333014525473,
+    "matchingReplies": 652,
+    "minutes": [
+      92.26561838063222,
+      89.65620488207625,
+      80.77592326368114,
+      91.5555571172365,
+      94.97897696191136,
+      89.38766614308653,
+      94.49690503198602,
+      96.263113847222,
+      96.7705040513466,
+      96.60067849517762,
+      95.49955485006612,
+      91.9540244696645,
+      92.95942639247828,
+      92.97356041652245,
+      94.77968843831569
+    ],
+    "n": 652,
+    "p95ms": 12.292041908949614,
+    "peakMB": 1761.265368,
+    "rate": 92.72648365644682,
+    "replyRates": {
+      "gpuAt100": 0,
+      "gpuSeconds": 1.2803781249094754,
+      "index": 408,
+      "peak": 97.10106178658894,
+      "streamAt100": 0,
+      "streamSeconds": 1.3079156670719385,
+      "wallSeconds": 1.3186891250079498
+    },
+    "wallRate": 92.64014012358497
+  },
+  "http": {
+    "faster": 8,
+    "metal": {
+      "firstMS": 46.82972945738584,
+      "tok_s": 111.59630407740211
+    },
+    "ollama": {
+      "firstMS": 55.31233351211995,
+      "tok_s": 84.05089815009113
+    },
+    "sameText": 0
+  },
+  "long": {
+    "code-review": {
+      "passed": false,
+      "sameIDs": true,
+      "tok_s": 96.55814258287472,
+      "tokens": 128
+    },
+    "cross-document-join": {
+      "passed": true,
+      "sameIDs": true,
+      "tok_s": null,
+      "tokens": 5
+    },
+    "fiction-analysis": {
+      "passed": true,
+      "sameIDs": true,
+      "tok_s": 95.23037361518774,
+      "tokens": 128
+    },
+    "incident-handoff": {
+      "passed": true,
+      "sameIDs": true,
+      "tok_s": 89.87019861812072,
+      "tokens": 128
+    },
+    "mid-window-format": {
+      "passed": false,
+      "sameIDs": true,
+      "tok_s": null,
+      "tokens": 32
+    },
+    "missing-evidence": {
+      "passed": false,
+      "sameIDs": true,
+      "tok_s": null,
+      "tokens": 5
+    },
+    "superseded-decision": {
+      "passed": false,
+      "sameIDs": true,
+      "tok_s": null,
+      "tokens": 3
+    }
+  },
+  "media": {
+    "earth-nasa": {
+      "correct": [
+        2,
+        2
+      ],
+      "firstMS": [
+        1738.3239995241165,
+        3537.4058125307783
+      ],
+      "text": [
+        [
+          "Africa",
+          "Africa"
+        ],
+        [
+          "Africa",
+          "Africa"
+        ]
+      ]
+    },
+    "image": {
+      "allCorrect": true,
+      "externalMS": {
+        "means": [
+          1395.6750765210018,
+          2757.9713401889117
+        ],
+        "minimumRatio": 1.9341722395182182,
+        "pooledRatio": 1.9760841091063293
+      },
+      "ttft": {
+        "means": [
+          1328.0066248377163,
+          2682.4311805345737
+        ],
+        "minimumRatio": 1.9577308025753952,
+        "pooledRatio": 2.019892920987777
+      }
+    },
+    "mixed": {
+      "allCorrect": true,
+      "externalMS": {
+        "means": [
+          1706.4521037391387,
+          3241.6482917615213
+        ],
+        "minimumRatio": 1.8762697399885249,
+        "pooledRatio": 1.8996421198453188
+      },
+      "ttft": {
+        "means": [
+          1657.478874772787,
+          3183.450520707993
+        ],
+        "minimumRatio": 1.8961018701219077,
+        "pooledRatio": 1.9206582775568655
+      }
+    },
+    "mixed-amount": {
+      "correct": [
+        2,
+        2
+      ],
+      "firstMS": [
+        1663.2617915272713,
+        3173.547937418334
+      ],
+      "text": [
+        [
+          "$324.00",
+          "$324.00"
+        ],
+        [
+          "$324.00",
+          "$324.00"
+        ]
+      ]
+    },
+    "ocr768": {
+      "correct": [
+        0,
+        0
+      ],
+      "firstMS": [
+        344.4725204706192,
+        807.6562709757127
+      ],
+      "text": [
+        [
+          "4567",
+          "7569"
+        ],
+        [
+          "4567",
+          "7569"
+        ]
+      ]
+    },
+    "p95MB": {
+      "maxima": [
+        2376.648864,
+        4690.070552
+      ],
+      "minSavingPct": 48.3220474580491
+    },
+    "peakMB": {
+      "maxima": [
+        2442.80748,
+        4690.070552
+      ],
+      "minSavingPct": 46.83078901852209
+    },
+    "screen-highlight": {
+      "correct": [
+        2,
+        2
+      ],
+      "firstMS": [
+        1571.5228959918022,
+        3081.2282914994285
+      ],
+      "text": [
+        [
+          "VA-5187",
+          "VA-5187"
+        ],
+        [
+          "VA-5187",
+          "VA-5187"
+        ]
+      ]
+    },
+    "shapes1024": {
+      "correct": [
+        2,
+        2
+      ],
+      "firstMS": [
+        674.1729789972305,
+        1428.6594375735149
+      ],
+      "text": [
+        [
+          "There are 2 shapes; the square is blue.",
+          "There are 2 shapes; the square is blue."
+        ],
+        [
+          "There are 2 shapes; the square is blue.",
+          "There are 2 shapes; the square is blue."
+        ]
+      ]
+    },
+    "spoken-jpeg": {
+      "correct": [
+        2,
+        2
+      ],
+      "firstMS": [
+        1651.695958018303,
+        3193.3531039976515
+      ],
+      "text": [
+        [
+          "$324.00",
+          "$324.00"
+        ],
+        [
+          "$324.00",
+          "$324.00"
+        ]
+      ]
+    }
+  },
+  "quality": {
+    "native": {
+      "failed": [
+        "invoice-filter-sum",
+        "invoice-footer-768",
+        "chart-series-order",
+        "chart-net-change",
+        "chart-second-place",
+        "asr-noise",
+        "asr-music",
+        "chartqa-0",
+        "chartqa-500",
+        "chartqa-1249"
+      ],
+      "negation": {
+        "completionMS": 257.9013749361038,
+        "passed": 3
+      },
+      "passed": 16
+    },
+    "ollama": {
+      "failed": [
+        "invoice-filter-sum",
+        "invoice-footer-768",
+        "chart-series-order",
+        "chart-net-change",
+        "chart-second-place",
+        "mixed-conflicting-claim",
+        "asr-digital-silence",
+        "asr-noise",
+        "asr-music",
+        "chartqa-0",
+        "chartqa-500",
+        "chartqa-1249"
+      ],
+      "negation": {
+        "completionMS": 301.92179197911173,
+        "passed": 3
+      },
+      "passed": 14
+    }
+  },
+  "speech": {
+    "earlier": 24,
+    "identicalWAVs": {
+      "metal": 24,
+      "ollama": 0
+    },
+    "metal": {
+      "firstMS": 52.927249984350055,
+      "p95MS": 71.16808299906552,
+      "realTime": 5.7137459713045455
+    },
+    "ollama": {
+      "firstMS": 73.5707079875283,
+      "p95MS": 125.77766692265868,
+      "realTime": 5.140788150315841
+    },
+    "valid": 24
+  },
+  "widths": {
+    "width2": {
+      "archivedMatches": 20,
+      "n": 20,
+      "tok_s": 197.57330161228742
+    },
+    "width3": {
+      "archivedMatches": 20,
+      "n": 20,
+      "tok_s": 265.5810666439424
+    }
+  }
+}

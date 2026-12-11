@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 204" role="img" aria-labelledby="title desc">
+<title id="title">Four requests · aggregate tokens/s ↑</title><desc id="desc">Higher is better. Each burst serves four independent prompts.</desc>
+<style>
+text { font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #293342 }
+.bold { font-weight: 650 }
+.note { fill: #526071; font-size: 13px }
+.teal { color: #087f77 }
+.amber { color: #b06418 }
+.violet { color: #7562bf }
+.rule { stroke: #8995a3; stroke-opacity: .35 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #edf1f6 }
+  .note { fill: #b3bdc9 }
+  .teal { color: #47d5bf }
+  .amber { color: #f6b566 }
+  .violet { color: #b7a1ff }
+}
+</style>
+<text x="8" y="21" class="bold" text-anchor="start">Four requests · aggregate tokens/s ↑</text>
+<rect x="411" y="11" width="12" height="10" rx="2" class="teal" fill="currentColor"/><text x="430" y="21" class="bold" text-anchor="start">MetalEngine</text>
+<rect x="548" y="11" width="12" height="10" rx="2" class="amber" fill="currentColor"/><text x="567" y="21" class="bold" text-anchor="start">Ollama</text>
+<text x="8" y="61" class="" text-anchor="start">NVFP4 · equal lengths</text>
+<rect x="190" y="42" width="358.64" height="11" rx="2" class="teal" fill="currentColor"/>
+<text x="624" y="53" class="bold" text-anchor="end">333.8</text>
+<rect x="190" y="59" width="281.24" height="11" rx="2" class="amber" fill="currentColor"/>
+<text x="624" y="70" class="bold" text-anchor="end">261.8</text>
+<text x="8" y="105" class="" text-anchor="start">BF16 · equal lengths</text>
+<rect x="190" y="86" width="292.93" height="11" rx="2" class="teal" fill="currentColor"/>
+<text x="624" y="97" class="bold" text-anchor="end">272.7</text>
+<rect x="190" y="103" width="276.20" height="11" rx="2" class="amber" fill="currentColor"/>
+<text x="624" y="114" class="bold" text-anchor="end">257.1</text>
+<text x="8" y="149" class="" text-anchor="start">BF16 · unequal lengths</text>
+<rect x="190" y="130" width="226.97" height="11" rx="2" class="teal" fill="currentColor"/>
+<text x="624" y="141" class="bold" text-anchor="end">211.3</text>
+<rect x="190" y="147" width="213.43" height="11" rx="2" class="amber" fill="currentColor"/>
+<text x="624" y="158" class="bold" text-anchor="end">198.7</text>
+<text x="8" y="193" class="note" text-anchor="start">Two bursts per engine per row. Head labels apply to MetalEngine only.</text>
+</svg>
