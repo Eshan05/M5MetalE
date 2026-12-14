@@ -4,7 +4,7 @@ set -euo pipefail
 e="$PWD/evals/m5-air/second-pass"
 f="$PWD/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift"
 a=Sources/MetalEngine/Models/LFM3/Audio/AudioEncoder.swift
-w=$(mktemp -d "$HOME/Dump/Scratch/metal-green-replay.XXXXXXXX")
+w=$(mktemp -d "${BENCHMARK_WORK:-$HOME/Dump/Scratch}/metal-green-replay.XXXXXXXX")
 echo "$w"
 mkdir "$w/audio" "$w/build"
 (cd evals/long-context && python3 -B - > "$w/ids.json" <<'PYTHON'

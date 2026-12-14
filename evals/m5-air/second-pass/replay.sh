@@ -2,7 +2,7 @@
 # Run from the repo root on an M5. Keep the source, workers and artifacts separate.
 set -euo pipefail
 e="$PWD/evals/m5-air/second-pass"
-work=$(mktemp -d "$HOME/Dump/Scratch/metal-yellow.XXXXXXXX")
+work=$(mktemp -d "${BENCHMARK_WORK:-$HOME/Dump/Scratch}/metal-yellow.XXXXXXXX")
 echo "Output directory $work"
 mkdir "$work/build"
 cp -R Package.swift Sources "$work/build/"

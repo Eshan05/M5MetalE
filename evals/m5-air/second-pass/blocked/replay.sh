@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 d=$(cd "$(dirname "$0")" && pwd)
-w=$(mktemp -d "$HOME/Dump/Scratch/metal-blocks.XXXXXXXX")
+w=$(mktemp -d "${BENCHMARK_WORK:-$HOME/Dump/Scratch}/metal-blocks.XXXXXXXX")
 echo "$w"
 (cd "$d/../../../long-context" && python3 -B -c 'import run; run.checkpoint_tokenizer_path()')
 cd "$w"

@@ -1,0 +1,183 @@
+"""Driver for scripts/benchmark.py. All mutable paths are private to this run."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import compare as bench
+
+MODE, DEST, *previous = sys.argv[1:]
+OUT = Path(DEST)
+PY = [sys.executable, "-B"]
+AIR = Path("evals/m5-air")
+H = AIR / "historical"
+M = Path("evals/multimodal")
+SUITES = "batch media http speech decode cli concurrent widths agent quality long".split()
+HISTORY = bench.ARCHIVE.with_name("history.zip")
+PREFIX = {
+    "prefix-short": [], "prefix-bf16": ["--head", "bf16", "--rounds", "2"],
+    "prefix-cow": ["--rows", "4200", "--rounds", "2"],
+    "prefix-miss": ["--rows", "4200", "--rounds", "1", "--long-interruption", "miss"],
+    "prefix-hit": ["--rows", "4200", "--rounds", "1", "--long-interruption", "hit", "--budget-mib", "256"],
+}
+REVIEW = AIR / "mlx-vlm-32k"
+FULL = MODE == "full"
+TEMP = Path.cwd().parent
+stages = []
+
+
+def stage(name, *args, data=None, stdin=None, allowed=(0,)):
+    print(name, flush=True)
+    path = OUT / (name + ".log")
+    with path.open("xb") as log:
+        result = subprocess.run(args, stdin=stdin, stdout=log if not data else data, stderr=log)
+    if result.returncode not in allowed:
+        raise RuntimeError(f"{name} failed, see {path}")
+    stages.append(name)
+    (OUT / "completed.json").write_text(json.dumps(stages))
+    return result.returncode
+
+
+def output(*cmd):
+    return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT).strip()
+
+
+def prepare():
+    for cmd in ("opencode", "say", "swiftc", "patch"):
+        if not shutil.which(cmd):
+            raise RuntimeError(f"Missing {cmd}")
+    voices = {line.split()[0] for line in output("say", "-v", "?").splitlines() if line.strip()}
+    if not {"Samantha", "Aman"} <= voices:
+        raise RuntimeError("The name checks require the Aman and Samantha voices")
+    Path(".venv-ref").symlink_to(bench.MLX / ".venv", target_is_directory=True)
+    stage("archives", *PY, AIR / "repro/rebuild.py", bench.ARCHIVE, TEMP / "replay", "--history", HISTORY)
+    stage("charts", *PY, AIR / "charts.py", "--check")
+    stage("published", *PY, "evals/benchmarks/published.py")
+    stage("build-clients", *PY, H / "measure.py", TEMP / "current", "prepare", "--archive", bench.ARCHIVE)
+    # Validate every invocation and exact input before starting the long runs.
+    for cmd in (["zsh", "-n", AIR / "endurance.zsh"], ["zsh", "-n", M / "run.zsh"]):
+        subprocess.run(cmd, check=True)
+    from inputs import cases
+    for suite in ("burst", "mixed", "width2", "width3", "prompts", "design", "video"):
+        if not cases(suite):
+            raise ValueError(f"Empty {suite}")
+    stage("document-plan", bench.PYTHON, "-B", AIR / "attention/long_prefill.py", TEMP, "documents")
+    documents = TEMP / "archive-documents"
+    documents.mkdir()
+    stage("document-fixtures", bench.PYTHON, "-B", "evals/long-context/document_cases.py", documents)
+    if len(json.loads((documents / "answers.json").read_bytes())) != 22:
+        raise ValueError("Incomplete archived document suite")
+    stage("kernels", "bash", "evals/benchmarks/probes.sh", MODE, TEMP)
+    if not FULL:
+        stage("historical-preflight", "bash", "evals/benchmarks/history.sh", MODE, TEMP, OUT / "controls")
+
+
+def replay():
+    current, soak = TEMP / "current", TEMP / "soak"
+    stage("endurance", "zsh", AIR / "endurance.zsh", soak, "--four-rows")
+    for name in SUITES:
+        stage(name, *PY, H / "measure.py", current, name)
+    stage("preserve", *PY, H / "preserve.py", current, soak, OUT / "evidence")
+    with (OUT / "release.json").open("xb") as data:
+        stage("score", *PY, H / "score.py", OUT / "evidence", OUT / "evidence", "--history", HISTORY, data=data)
+
+
+def extras():
+    stage("multimodal", "zsh", M / "run.zsh", TEMP / "multimodal")
+    docs = TEMP / "archive-documents"
+    responses = OUT / "archive-documents.jsonl"
+    with (docs / "requests.jsonl").open("rb") as prompts, responses.open("xb") as data:
+        stage("archive-documents", ".build/release/lfm3-check", "--documents", stdin=prompts, data=data)
+    stage("archive-score", *PY, "evals/long-context/score_documents.py", docs / "answers.json", responses)
+    stage("session", *PY, "evals/opencode/verify.py")
+    for name, flags in PREFIX.items():
+        with (OUT / (name + ".csv")).open("xb") as data:
+            stage(name, *PY, "evals/opencode/prefix.py", *flags, data=data)
+    stage("ollama-context", *PY, "evals/long-context/run.py", "ollama", "--output", OUT / "ollama-context.jsonl")
+    for name, args in (("preprocess_reference", []), ("vision_reference", ["14","22","ref/image_test_patches.bin","ref/vision_mlx_1422.npy"]),
+                       ("image_logits_reference", []), ("audio_features_reference", []),
+                       ("audio_encoder_reference", ["249"])):
+        stage(name, bench.PYTHON, "-B", "ref/" + name + ".py", *args)
+    for name, script, flags in (("listen", "listen_latency", [".build/release/lfm3-check", "--rounds", "2"]),
+                                ("names", "listen_names", [TEMP / "voices"])):
+        with (OUT / (name + ".jsonl")).open("xb") as data:
+            stage(name, *PY, M / (script + ".py"), *flags, data=data)
+    for name in ("documents", "linked-documents", "controls"):
+        controls = name == "controls"
+        plan = TEMP / "documents.json" if controls else Path("evals/regression") / (name + ".json")
+        result = stage(name, *PY, "evals/check.py", "development" if controls else "regression",
+                       plan, OUT / name, allowed=(0, 1))
+        score = json.loads((OUT / name / "score.json").read_bytes())
+        if result != int(bool(score["failed_one_based"])):
+            raise ValueError("Incomplete document evaluation")
+    stage("historical-runs", "bash", "evals/benchmarks/history.sh", MODE, TEMP, OUT / "controls")
+    for folder in ("experiments", "probes", "profile", "speculation"):
+        for f in (TEMP / folder).rglob("*"):
+            if f.is_file() and f.suffix in (".csv", ".log", ".txt", ".jsonl") and ".build" not in f.parts:
+                target = OUT / f.relative_to(TEMP)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, target)
+
+
+def main():
+    info = json.loads((OUT / "revision.json").read_bytes())
+    info.update(mode=MODE, model=bench.collect.run.METADATA["checkpointManifestSHA256"],
+                mlxModel=bench.check_models(), macOS=output("sw_vers", "-productVersion"),
+                swift=output("swift", "--version").splitlines()[0],
+                ollama=output("ollama", "--version").splitlines()[-1],
+                mlx=output(bench.PYTHON, "-c", "from importlib.metadata import version; "
+                           "import cv2, tokenizers, mlx_vlm; print(version('mlx'), version('mlx-vlm'))"),
+                python=sys.version.split()[0])
+    groups = bench.matrix(MODE != "smoke", TEMP)
+    info["workload"] = bench.workload_digest(groups)
+    if previous:
+        from results import regressions
+        regressions(dict(run=info, schema=1, checks={}), json.loads(Path(previous[0]).read_bytes()))
+    battery, power = output("pmset", "-g", "batt"), output("pmset", "-g")
+    info["powerSource"] = next((x for x in ("AC Power","Battery Power","UPS Power") if x in battery.splitlines()[0]), "unknown")
+    info["lowPowerMode"] = next((s.split()[-1] for s in power.splitlines()
+                                 if s.strip().startswith("lowpowermode ")), "unknown")
+    (OUT / "revision.json").write_text(json.dumps(info, indent=2))
+    (OUT / "power.log").write_text(battery + "\n" + power)
+    jobs = [dict(group=g, block=i, engine=e, cases=[t["name"] for t in ts])
+            for g, i, e, ts in bench.schedule(groups, MODE != "smoke")]
+    plan = dict(requests=jobs, suites=SUITES if MODE != "smoke" else [],
+                count=sum(len(j["cases"]) for j in jobs))
+    if plan["count"] != (15 if MODE == "smoke" else 412):
+        raise ValueError("Unexpected request coverage. Review the plan and comparison contract.")
+    if MODE != "smoke":
+        plan.update(context=[r["name"] for r in bench.collect.run.fixtures()],
+                    mlxAdditional=dict(batches=8, speech=24, context=7),
+                    regression=dict(archiveDocuments=22, documents=8, linked=12, controls=40, names=18, live=8),
+                    historical=["tile-search", "attention", "ffn", "vision", "energy", "sweep", "profile",
+                                "second-pass", "greens", "batch", "blocked", "experiments 1–6", "speculation"])
+        plan.update(prefix=PREFIX, prefill=["schedule","grouped","banded","swiglu"], publicStream32K=True)
+        stage("stream-archive", *PY, REVIEW / "score.py")
+    (OUT / "plan.json").write_text(json.dumps(plan, indent=2))
+    if MODE != "plan":
+        stage("package", "./scripts/check.sh", "--m5")
+        shutil.copyfile(".build/video-accuracy.json", OUT / "video-accuracy.json")
+        bench.compare(groups, FULL, OUT)
+    if MODE != "smoke":
+        prepare()
+    if MODE == "plan":
+        print(f"Validated full plan for {plan['count']} comparison requests plus {len(SUITES)} release suites.")
+        return
+    if FULL:
+        replay()
+        bench.mlx_controls(OUT)
+        os.environ["MLX_OMNI_PATH"] = str(bench.MODEL)
+        with (OUT / "stream.jsonl").open("xb") as data:
+            stage("stream-32k", bench.PYTHON, "-B", REVIEW / "compare.py", data=data)
+        with (OUT / "stream.json").open("xb") as data:
+            stage("stream-score", *PY, REVIEW / "score.py", OUT / "stream.jsonl", data=data)
+
+        extras()
+    from results import report
+    report(OUT, info, groups, Path(previous[0]) if previous else None)
+
+
+if __name__ == "__main__":
+    main()

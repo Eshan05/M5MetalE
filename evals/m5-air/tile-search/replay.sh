@@ -2,7 +2,7 @@
 # Run from checkout root with the local LFM3 Omni checkpoint and evaluation venv.
 set -euo pipefail
 e="$PWD/evals/m5-air/tile-search"
-work=$(mktemp -d "$HOME/Dump/Scratch/m5-tile-search.XXXXXXXX")
+work=$(mktemp -d "${BENCHMARK_WORK:-$HOME/Dump/Scratch}/m5-tile-search.XXXXXXXX")
 echo "Results in $work"
 p=Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
 copy_arm() {

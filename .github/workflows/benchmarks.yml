@@ -1,0 +1,90 @@
+name: M5 benchmarks
+run-name: M5 ${{ inputs.suite }}
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        description: Benchmark scope
+        required: true
+        default: full
+        options: [full, smoke]
+      baseline:
+        description: Successful master run ID (blank selects latest matching run, published uses checked-in data alone)
+        required: false
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: dedicated-m5
+  cancel-in-progress: false
+
+jobs:
+  measurements:
+    if: github.ref == 'refs/heads/master' && github.ref_protected
+    environment: m5-benchmarks
+    runs-on: [self-hosted, macOS, ARM64, m5]
+    timeout-minutes: 360
+    env:
+      SUITE: ${{ inputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select successful same-suite baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASELINE: ${{ inputs.baseline }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "OUT=$RUNNER_TEMP/m5-results" >> "$GITHUB_ENV"
+          [[ "$SUITE" == smoke || "$SUITE" == full ]] || exit 1
+          if [[ "$BASELINE" == published ]]; then exit 0; fi
+          if [[ -n "$BASELINE" ]]; then
+            [[ "$BASELINE" =~ ^[0-9]+$ ]] || exit 1
+            id=$(gh api "repos/$GH_REPO/actions/runs/$BASELINE" --jq \
+              'select(.path == ".github/workflows/benchmarks.yml" and .head_branch == "master" and .event == "workflow_dispatch" and .conclusion == "success") | .id')
+            [[ "$id" == "$BASELINE" ]] || exit 1
+          else
+            id=$(gh api "repos/$GH_REPO/actions/workflows/benchmarks.yml/runs?branch=master&event=workflow_dispatch&status=success&per_page=100" \
+              --jq "[.workflow_runs[] | select(.display_title == \"M5 $SUITE\")][0].id // empty")
+          fi
+          if [[ -n "$id" ]]; then
+            gh run download "$id" --name "m5-$SUITE" --dir "$RUNNER_TEMP/prior"
+            test -s "$RUNNER_TEMP/prior/snapshot.json"
+          fi
+      - name: Measure the checked-out revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          set --
+          if [[ -f "$RUNNER_TEMP/prior/snapshot.json" ]]; then
+            set -- --baseline "$RUNNER_TEMP/prior/snapshot.json"
+          fi
+          python3 -B scripts/benchmark.py "$SUITE" "$OUT" "$@"
+      - name: Report results
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$OUT/summary.md" ]]; then
+            cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Incomplete run. No performance comparison is valid.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: m5-${{ inputs.suite }}
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/m5-results/summary.md
+            ${{ runner.temp }}/m5-results/snapshot.json
+            ${{ runner.temp }}/m5-results/completed.json
+            ${{ runner.temp }}/m5-results/plan.json
+          if-no-files-found: warn
+          retention-days: 90

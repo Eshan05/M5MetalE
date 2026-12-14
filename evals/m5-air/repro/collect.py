@@ -98,13 +98,13 @@ def native(proc, batch):
     return result
 
 
-def chat(base, case):
+def chat(base, case, context=4096):
     media = [base64.b64encode(Path(case[k]).read_bytes()).decode()
              for k in ("wave", "image") if case.get(k)]
     msg = {"role":"user", "content":case["prompt"]}
     if media:
         msg["images"] = media
-    opts = dict(num_ctx=4096, temperature=0, seed=42, num_predict=case["limit"])
+    opts = dict(num_ctx=context, temperature=0, seed=42, num_predict=case["limit"])
     start = clock()
     first = None
     text = []
@@ -121,7 +121,9 @@ def chat(base, case):
             if event.get("done"):
                 return dict(text="".join(text), firstTextMS=first, input=event.get("prompt_eval_count"),
                             count=event.get("eval_count", 0), completionMS=(clock()-start)*1000,
-                            reason=event.get("done_reason"))
+                            reason=event.get("done_reason"),
+                            decodeTPS=(event["eval_count"] * 1e9 / event["eval_duration"]
+                                       if event.get("eval_duration") else None))
     raise RuntimeError("Incomplete Ollama stream")
 
 

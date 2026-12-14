@@ -6,7 +6,7 @@ case "$which_trial" in 1|2|3|4|5|6|all) ;; *) echo "Expected 1..6 or all" >&2; e
 e="$PWD/evals/m5-air/experiments"
 spec="$PWD/evals/m5-air/speculation"
 python="$PWD/.venv-ref/bin/python"
-work=$(mktemp -d "$HOME/Dump/Scratch/m5-six.XXXXXXXX")
+work=$(mktemp -d "${BENCHMARK_WORK:-$HOME/Dump/Scratch}/m5-six.XXXXXXXX")
 echo "Results in $work"
 selected() { [[ "$which_trial" == all || "$which_trial" == "$1" ]]; }
 b="$work/build/.build/release"

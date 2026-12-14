@@ -2,7 +2,7 @@
 # Run at the checkout root. Only the temporary build has comparison switches.
 set -euo pipefail
 e="$PWD/evals/m5-air/second-pass/batch"
-w=$(mktemp -d "$HOME/Dump/Scratch/metal-batch-replay.XXXXXXXX")
+w=$(mktemp -d "${BENCHMARK_WORK:-$HOME/Dump/Scratch}/metal-batch-replay.XXXXXXXX")
 echo "Replay directory $w"
 mkdir "$w/build"
 cp -R Package.swift Sources "$w/build/"

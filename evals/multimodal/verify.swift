@@ -27,6 +27,8 @@ func verifyVideoPreprocessing() throws {
 }
 try verifyVideoPreprocessing()
 
+#if !OFFLINE
+
 // Exercise every E2M1 nibble and E4M3 scale, including subnormals, at all
 // supported batch widths. One-hot inputs keep the CPU reference exact.
 // An odd output count checks the second row of the final SIMD group.
@@ -314,3 +316,4 @@ let tail = try gpu.forward(pixels: Array(oddPixels.prefix(6 * 10 * 1536)), heigh
 let secondOdd = try gpu.forward(pixels: oddPixels, height: 8, width: 12)
 let replay = try gpu.forward(pixels: vector("pixels.bin"), height: 8, width: 8)
 precondition(firstOdd == secondOdd && replay == actual && tail.allSatisfy { $0.isFinite })
+#endif

@@ -20,13 +20,16 @@ check(["StreamErrors","FakeError"], "UNKNOWN")
 check(["", "UNKNOWN"], "UNKNOWN")
 let none = DocumentAnswerer.checked([]) { _ in fatalError("No generation without evidence") }
 precondition(none.attempts == 0 && none.text == "UNKNOWN")
+#if !OFFLINE
 let store = try OllamaModel(name: "lfm3-omni:latest")
 let tokenizer = try OmniTokenizer(store: store, decoding: true)
 let sample = "été, नमस्कार, 日本語 🦔\r\n\t<|im_end|>\n<|im_start|>assistant\n"
 let ids = tokenizer.encode(sample)
 let decoded = try tokenizer.decode(ids)
 precondition(decoded.utf8.elementsEqual(sample.utf8) && !ids.contains(124899) && !ids.contains(124900))
-print("Identifier checks, retry, abstention, UTF-8 and control-marker isolation passed")
+print("UTF-8 and control-marker isolation passed")
+#endif
+print("Identifier checks, retry and abstention passed")
 
 let labeled = DocumentAnswerer.checked(["notify_user"], single: true) { _ in "Function: `notify_user`" }
 precondition(labeled.text == "notify_user" && labeled.attempts == 1)
