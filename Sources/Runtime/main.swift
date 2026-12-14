@@ -14,6 +14,11 @@ if args.dropFirst().first == "--listen" {
     }
     exit(0)
 }
+if args.dropFirst().first == "--http-worker" {
+    do { try await runHTTPWorker() }
+    catch { FileHandle.standardError.write(Data("HTTP worker failed\n".utf8)); exit(1) }
+    exit(0)
+}
 if args.dropFirst().first == "--agent-worker" {
     do { try runAgentWorker() }
     catch { FileHandle.standardError.write(Data("Agent worker failed: \(error)\n".utf8)); exit(1) }
@@ -50,6 +55,13 @@ if args.dropFirst().first == "--read-digits" {
     exit(0)
 }
 
+if args.dropFirst().first == "--http-speech" {
+    guard args.count >= 5, let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8)
+        else { exit(2) }
+    do { try speak([args[0], "--speak-gpu", text] + Array(args.dropFirst(3)), female: args[2] == "female") }
+    catch { exit(1) }
+    exit(0)
+}
 if let command = args.dropFirst().first, ["--speak", "--speak-gpu"].contains(command) {
     do { try speak(args) }
     catch {

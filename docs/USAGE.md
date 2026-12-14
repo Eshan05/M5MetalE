@@ -43,16 +43,81 @@ kill -TERM "$server_pid"
 unset METALENGINE_KEY
 ```
 
-The server listens on IPv4 loopback, requires bearer authentication, rejects browser origins and exposes `/v1/models` and `/v1/chat/completions`. It streams or buffers one greedy text completion at a time. Send complete message history for follow-ups. The separate [batch executor](#concurrent-decoding) provides concurrent inference. Use the [media command](#mixed-requests-and-sampled-video) for image, video and audio inputs.
+The server listens on IPv4 loopback. Every endpoint requires the launch key.
+Requests with a browser origin are rejected. Send complete history for follow-ups.
+`GET /v1/models` lists the model and `POST /v1/chat/completions` accepts the
+[greedy text and tool subset](../agent/README.md#scope), with optional SSE.
+
+### Continuous HTTP batching
+
+`./metal serve` admits up to four independent requests and queues up to 16
+more. Each has private KV and convolution state. The default reports zero
+cached prompt tokens. The language model advances active replies together,
+then takes one prompt slice in rotation. The slice limit is 512 tokens
+when idle and 256 while replies are streaming. Closing the client connection
+cancels its work at a scheduling boundary. Slow readers have bounded output
+queues. When one fills, the server ends that stream. Treat a missing
+`[DONE]` as an interrupted response.
+
+`GET /v1/status` reports queue depth, capacity, media preparation, prompt
+processing, decoding, completed requests and cancellations. It contains no
+prompt or client identifiers. A full queue or a busy native worker returns
+HTTP 429. [Measurements and checks](../evals/m5-air/second-pass/http/).
+
+### Native HTTP requests
+
+Use the same bearer key while the default server is running. These are local
+JSON extensions. Every POST includes `"model":"lfm3-omni:latest"`. Encode files
+as plain base64 strings. Paths, URLs and data URL prefixes are unsupported.
+The server creates temporary files in a private directory and removes them
+after each request. Four simultaneous native requests can hold upload slots.
+
+| Route | Request fields | Response |
+|---|---|---|
+| `POST /v1/media` | `prompt`, at least one of `image` (PNG/JPEG), `video` (MP4/MOV) or `wave` (WAV). One visual input. Optional `max_tokens` (1–1024), `stream`, `stream_options`, `frames`, `soundtrack`. | Chat completion or SSE |
+| `POST /v1/audio/transcriptions` | `wave`, up to 20 seconds. Exact digital silence returns `NO SPEECH`. | JSON with `text` |
+| `POST /v1/audio/speech` | English `input`, optional `voice` (`female` or `male`), unsigned `seed`, `sentence_groups`, `response_format` (`wav`). | Complete 24 kHz mono WAV |
+| `POST /v1/documents` | `document`, `question`, optional `max_tokens` (1–1024) | Checked `text`, `evidence`, `attempts` |
+| `POST /v1/read-digits` | `image` of a single cropped code | JSON with `text`, preserving leading zeros, or `UNKNOWN` |
+
+Media and transcription share the continuous decoder with chat. They use
+the server's selected head and INT8 full-attention cache. Video includes its
+soundtrack by default. A separate WAV is a spoken question. Set
+`"soundtrack":false` to mute the movie, or `"frames":2` through 4 to sample
+stills without movie sound. Speech synthesis, document verification and digit
+recognition use one independent on-demand process slot. Speech uses the M5
+TensorOps path. These tasks can still compete for GPU time and memory.
+Live drafts and microphone capture remain local to `./metal listen`.
+
+JSON body limits including base64 are 32 MiB for media, 12 MiB for transcription
+or digits, 8 MiB for documents, 16 KiB for synthesis and 1 MiB for chat.
+Media images are limited to 32 million pixels. The optional [visual
+cache](#repeat-media) belongs to the line-based media worker.
+
+```sh
+# With the server running and METALENGINE_KEY exported in this shell
+curl -fsS http://127.0.0.1:8080/v1/status -H "Authorization: Bearer $METALENGINE_KEY"
+python3 - <<'PYTHON' | curl -fsS http://127.0.0.1:8080/v1/media \
+  -H "Authorization: Bearer $METALENGINE_KEY" -H 'Content-Type: application/json' --data-binary @-
+import base64, json, pathlib
+image = pathlib.Path("evals/m5-air/repro/fixtures/shapes-512.png").read_bytes()
+print(json.dumps(dict(model="lfm3-omni:latest", image=base64.b64encode(image).decode(),
+                      prompt="What color is the square?")))
+PYTHON
+```
 
 ### Conversation reuse
+
+Choose `./metal serve --serial` for one text completion at a time with
+prefix reuse. Only the models and chat routes are available in this mode.
+The per-session OpenCode launcher keeps its original serial worker.
 
 Each worker is a single trust boundary. Use separate workers and keys for unrelated users. Keep sending the complete chat history. The worker tokenizes it and selects the longest **exact** saved prefix with at least one new token. The API reports the number reused in `usage.prompt_tokens_details.cached_tokens`. Editing an earlier token rules out any continuation that depends on it.
 
 - The active chat continues directly. When you switch chats, the worker saves the consumed token IDs, sliding windows and convolution history. It keeps untouched full-attention keys and values in the same GPU buffers, copying only 128-token blocks that a restore, prompt or maximum-length reply could overwrite.
 - Shared system instructions and tool definitions can reuse the last complete 512-token block boundary in the initial system message. The checkpoint stays immutable while each branch advances. Shorter instructions are processed normally to preserve prefill chunking.
 - The default **64 MiB** budget covers inactive token IDs and copied state. The worker keeps up to 16 prefixes, favoring recent entries that fit. Model weights, the active session and temporary work buffers use additional memory. macOS memory pressure clears inactive entries.
-- A short interruption can leave most of a 32K chat intact. Two unrelated long chats can require more space. When a prefix no longer fits, the worker drops it and processes the supplied history again on return. Use `./metal serve --prefix-cache-mib 256` to allow larger overlaps.
+- A short interruption can leave most of a 32K chat intact. Two unrelated long chats can require more space. When a prefix no longer fits, the worker drops it and processes the supplied history again on return. Use `./metal serve --serial --prefix-cache-mib 256` to allow larger overlaps.
 - Set `--prefix-cache-mib 0` to keep only the active conversation. Restarting the worker clears all history. The engine writes no prefix data to disk. A cancelled turn cannot become a saved continuation. A fully processed shared instruction block may remain reusable.
 
 [Replay and isolation checks](../agent/README.md#local-checks) cover interleaved requests and the system and tool paths. Reuse reduces time spent processing repeated input. Fresh prompts and token generation still run through the same kernels.
@@ -118,6 +183,31 @@ to four requests. For example, replace the paths with local files.
 Use a nonempty prompt (up to 32,768 UTF-8 bytes), optional WAV (up to
 20 seconds), and at most one image or movie per request. Output limits
 default to 64 tokens and range from 1 to 1,024 within the context budget.
+
+### Repeat media
+
+Run one resident worker and send one JSON array per line. Choose a distinct
+`cacheSession` for each conversation. Send a standalone clear command to
+forget that session's visual features.
+
+```sh
+.build/release/lfm3-check --media-batch --media-cache-mib=16 <<'EOF'
+[{"cacheSession":"demo","image":"scene.png","prompt":"What is in the foreground?"}]
+[{"cacheSession":"demo","image":"scene.png","prompt":"What is in the background?"}]
+{"clearMediaCache":"demo"}
+EOF
+```
+
+The default budget is zero. A positive budget (up to 64 MiB) and a session
+ID (1–128 UTF-8 bytes) are both required for reuse. A worker keeps up to 64
+entries in RAM and evicts the least recently used first. The budget covers
+projected FP32 rows across all sessions. Enabled replies include `visualCache`
+with per-batch counts and current occupancy. IDs are namespaces inside a
+trusted worker. They provide no authentication.
+
+Only matching images or decoded frame features are reused. The worker reads
+timestamps, audio and questions afresh and starts each answer with fresh
+decoder state. [Replay and memory measurements](../evals/m5-air/second-pass/features/).
 
 ### Video with sound
 

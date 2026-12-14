@@ -25,7 +25,7 @@ private func wav(_ samples: [Float]) -> Data {
     return data
 }
 
-func speak(_ args: [String]) throws {
+func speak(_ args: [String], female: Bool = true) throws {
     let grouped = args.count > 4 && args.last == "--sentence-groups"
     let count = args.count - (grouped ? 1 : 0)
     guard count == 4 || count == 5, let seed = UInt64(count == 5 ? args[4] : "42") else {
@@ -35,7 +35,7 @@ func speak(_ args: [String]) throws {
     guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
     let store = try OllamaModel(name: "lfm3-omni:latest")
     let tokenizer = try SpeechPrompt(store: store)
-    let continuous = grouped ? nil : try tokenizer.english(args[2])
+    let continuous = grouped ? nil : try tokenizer.english(args[2], female: female)
     let mode: LFM3Speech.DepthMode = args[1] == "--speak-gpu" ? .tensorOps : .reference
     let engine = try LFM3Speech(store: store, ctx: MetalContext(), depthMode: mode)
     var rng = Seeded(seed: seed)
@@ -49,7 +49,7 @@ func speak(_ args: [String]) throws {
     if let ids = continuous {
         try engine.generate(prompt: ids, maxFrames: min(1600, 64 + ids.count * 8), rng: &rng, emit: emit)
     } else {
-        try engine.readEnglish(args[2], using: tokenizer, rng: &rng, emit: emit)
+        try engine.readEnglish(args[2], using: tokenizer, female: female, rng: &rng, emit: emit)
     }
     let seconds = Double(DispatchTime.now().uptimeNanoseconds-start)/1e9
     let duration = Double(samples.count)/Double(LFM3Speech.sampleRate)

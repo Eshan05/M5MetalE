@@ -12,10 +12,13 @@ import select
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 
+import native
+from batching import BatchWorker, Busy
 from protocol import Decoder, compact, render, require
 
 MODEL = "lfm3-omni:latest"
@@ -110,10 +113,17 @@ class Server(socketserver.ThreadingTCPServer):
         self.url = "http://127.0.0.1:" + str(self.server_address[1])
         self.key = secrets.token_hex(32)
         self.worker = worker or Worker()
+        self.closing = threading.Event()
+        self.auxiliary = threading.BoundedSemaphore(1)
+        self.uploads = threading.BoundedSemaphore(4)
+        self.scratch = tempfile.TemporaryDirectory(prefix="metale-http-") if isinstance(self.worker, BatchWorker) else None
 
     def server_close(self):
+        self.closing.set()
         super().server_close()
         self.worker.close()
+        if self.scratch:
+            self.scratch.cleanup()
 
 
 class Chat(BaseHTTPRequestHandler):
@@ -141,6 +151,8 @@ class Chat(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return self.fail(401, "Session key required")
+        if self.path == "/v1/status" and isinstance(self.server.worker, BatchWorker):
+            return self.reply(200, self.server.worker.status())
         if self.path != "/v1/models":
             return self.fail(404, "Unknown endpoint")
         self.reply(200, dict(object="list", data=[dict(id=MODEL, object="model", owned_by="local", created=0)]))
@@ -152,16 +164,29 @@ class Chat(BaseHTTPRequestHandler):
         self.streaming = False
         if not self.authorized():
             return self.fail(401, "Session key required")
-        if self.path != "/v1/chat/completions":
+        extension = self.path in native.LIMITS and isinstance(self.server.worker, BatchWorker)
+        if not extension and self.path != "/v1/chat/completions":
             return self.fail(404, "Unknown endpoint")
+        if extension and not self.server.uploads.acquire(blocking=False):
+            return self.fail(429, "Media slots busy")
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            require(0 < length <= 2**20 and not self.headers.get("Transfer-Encoding"), "Expected bounded JSON body")
+            require(0 < length <= native.LIMITS.get(self.path, 2**20)
+                    and len(self.headers.get_all("Content-Length", [])) == 1
+                    and not self.headers.get("Transfer-Encoding"), "Expected bounded JSON body")
             body = json.loads(self.rfile.read(length))
-            require(body["model"] == MODEL, "Unknown model")
+            require(isinstance(body, dict) and body["model"] == MODEL, "Unknown model")
+            require(type(body.get("stream", False)) is bool and isinstance(body.get("stream_options", {}), dict),
+                    "Invalid stream options")
+            if extension:
+                return native.handle(self, body, WORKER)
             request, tools = render(body)
+            require(all(isinstance(s, str) or type(s) is int for s in request["pieces"]), "Invalid text")
+            compact(request).encode()
             with self.server.worker.turn(request, self.connection) as lines:
                 self.complete(body, tools, lines)
+        except Busy:
+            self.fail(429, "Worker queue full")
         except ConnectionError:
             return
         except (ValueError, AttributeError, KeyError, TypeError, RecursionError) as error:
@@ -177,8 +202,14 @@ class Chat(BaseHTTPRequestHandler):
             else:
                 self.fail(503, "Worker unavailable")
 
-    def complete(self, body, tools, lines):
+        finally:
+            if extension:
+                self.server.uploads.release()
+
+    def complete(self, body, tools, lines, transcription=False):
         start = next(lines)
+        if start == "error media":
+            return self.fail(400, "Invalid or unsupported media")
         if start == "error context":
             return self.fail(400, "Prompt exceeds the 32768-token context")
         _, count, cached = start.split()
@@ -206,6 +237,8 @@ class Chat(BaseHTTPRequestHandler):
                 parts.append(text)
                 if self.streaming:
                     chunk(dict(content=text))
+        if transcription:
+            return self.reply(200, dict(text="".join(parts)))
         require(decoder.state == "text" or reason == "length", "Incomplete tool call")
         # Never hand partial arguments to a client, even at the generation cap.
         calls = decoder.calls if reason == "stop" else []

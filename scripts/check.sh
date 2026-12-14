@@ -34,6 +34,9 @@ if [[ -f "$debug/MetalEngine.o" ]]; then
 fi
 tmp=$(mktemp -d "$PWD/.build/check.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
+swiftc -swift-version 6 -O Sources/Runtime/VisualCache.swift \
+    evals/m5-air/second-pass/features/CacheChecks.swift -o "$tmp/visual-cache"
+"$tmp/visual-cache"
 for source in evals/long-context/verify_documents.swift evals/multimodal/verify.swift; do
     swiftc -swift-version 6 -D OFFLINE -I "$modules" "$source" "${objects[@]}" \
         -framework ImageIO -framework CoreGraphics -o "$tmp/verify"
@@ -46,7 +49,7 @@ bundle=MetalEngine_MetalEngine.bundle
 stage="$tmp/MetalEngine"
 mkdir -p "$stage/agent" "$stage/.build/release" "$tmp/unpacked"
 cp metal LICENSE "$stage/"
-cp agent/{serve,protocol}.py "$stage/agent/"
+cp agent/{serve,protocol,batching,native}.py "$stage/agent/"
 cp -R "$bin/lfm3-check" "$bin/$bundle" "$stage/.build/release/"
 (
     cd "$tmp"
@@ -76,6 +79,7 @@ if [[ ${1:-} == --m5 ]]; then
     }
     "$bin/metal-engine"
     "$cli/metal" bench --runs 2 --max-tokens 16
+    python3 -B evals/m5-air/second-pass/http/verify.py "$cli/metal" | tee .build/http-queue.jsonl
     python3 evals/opencode/verify.py CLI
     python3 evals/multimodal/listen.py
     swift evals/multimodal/video.swift "$tmp/video"

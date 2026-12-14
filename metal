@@ -13,6 +13,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agent"))
+from batching import BatchWorker
 from serve import MODEL, WORKER, Server, Worker
 from protocol import Decoder, render
 
@@ -135,7 +136,7 @@ def main():
     listen.add_argument("--final-only", action="store_true", help="skip provisional transcripts on stderr")
     for name, description in [("run", "generate once from a prompt or stdin"),
                               ("chat", "keep an in-memory conversation"),
-                              ("serve", "start a local OpenAI-compatible text endpoint"),
+                              ("serve", "serve continuous chat and native media on loopback"),
                               ("bench", "measure warm, uncached text turns as JSON")]:
         cmd = actions.add_parser(name, help=description)
         cmd.add_argument("--head", choices=["nvfp4", "bf16"], default="nvfp4")
@@ -146,8 +147,9 @@ def main():
                             help="Experimental M5 four-row NVFP4 down and vocabulary projections")
         if name == "serve":
             cmd.add_argument("--port", type=int, default=8080)
-            cmd.add_argument("--prefix-cache-mib", type=int, default=64,
-                             help="Inactive prefix budget in MiB (0–4096, default 64)")
+            cmd.add_argument("--serial", action="store_true", help="single text worker with prefix reuse")
+            cmd.add_argument("--prefix-cache-mib", type=int,
+                             help="Serial inactive prefix budget in MiB (0–4096, default 64)")
             continue
         cmd.add_argument("--max-tokens", type=int, default=128 if name == "bench" else 2048)
         if name == "bench":
@@ -177,9 +179,14 @@ def main():
     if args.four_rows:
         flags.append("--four-rows")
     if args.command == "serve":
+        if args.prefix_cache_mib is not None and not args.serial:
+            parser.error("--prefix-cache-mib requires --serial")
+        if args.prefix_cache_mib is None:
+            args.prefix_cache_mib = 64
         if not 0 <= args.prefix_cache_mib <= 4096:
             parser.error("Use 0–4096 MiB for the prefix cache")
-        flags.append(f"--prefix-cache-mib={args.prefix_cache_mib}")
+        worker = (Worker(*flags, f"--prefix-cache-mib={args.prefix_cache_mib}") if args.serial
+                  else BatchWorker(WORKER, *flags[1:]))
         key = os.environ.pop("METALENGINE_KEY", "")
         if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
             parser.error("Set METALENGINE_KEY to a random token of at least 32 printable ASCII characters")
@@ -189,7 +196,7 @@ def main():
             raise KeyboardInterrupt
         signal.signal(signal.SIGINT, stop_server)
         signal.signal(signal.SIGTERM, stop_server)
-        with Server(args.port, Worker(*flags)) as server:
+        with Server(args.port, worker) as server:
             server.key = key
             server.worker.start()
             print(f"{MODEL} · {args.head} · {server.url}/v1", file=sys.stderr, flush=True)

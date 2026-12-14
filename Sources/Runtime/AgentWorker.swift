@@ -4,7 +4,7 @@ import MetalEngine
 
 // Private line protocol. The HTTP adapter constructs control tokens. All client
 // text, including tool output and strings resembling special tokens, goes through BPE.
-private struct Turn: Decodable {
+struct Turn: Decodable, Sendable {
     enum Piece: Decodable {
         case control(Int)
         case text(String)
@@ -22,6 +22,28 @@ private struct Turn: Decodable {
     }
     let pieces: [Piece]
     let limit: Int
+
+    func encode(_ tokenizer: OmniTokenizer) -> ([Int], Int?) {
+        let chunk = LFM3Session.prefillBatchSize
+        var ids = [124894]
+        // Only template controls can delimit the system/tool block. Capture
+        // its last complete chunk without changing the prefill partition.
+        let hasSystem = pieces.count >= 2 && {
+            if case .control(124899) = pieces[0], case .text("system\n") = pieces[1] { return true }
+            return false
+        }()
+        var sharedEnd: Int?
+        for piece in pieces {
+            switch piece {
+            case .control(let id):
+                ids.append(id)
+                if hasSystem, sharedEnd == nil, id == 124900 { sharedEnd = ids.count / chunk * chunk }
+            case .text(let text): ids += tokenizer.encode(text)
+            }
+            if ids.count >= LFM3Session.supportedContext { break }
+        }
+        return (ids, sharedEnd)
+    }
 }
 
 // A single worker owns its Metal queue. The parent writes a blank line to
@@ -63,23 +85,7 @@ func runAgentWorker() throws {
     try send("ready")
     func runTurn(_ line: String) throws {
         let turn = try JSONDecoder().decode(Turn.self, from: Data(line.utf8))
-        var ids = [124894]
-        // Only template controls can delimit the system/tool block. Capture
-        // its last complete chunk without changing the prefill partition.
-        let hasSystem = turn.pieces.count >= 2 && {
-            if case .control(124899) = turn.pieces[0], case .text("system\n") = turn.pieces[1] { return true }
-            return false
-        }()
-        var sharedEnd: Int?
-        for piece in turn.pieces {
-            switch piece {
-            case .control(let id):
-                ids.append(id)
-                if hasSystem, sharedEnd == nil, id == 124900 { sharedEnd = ids.count / chunk * chunk }
-            case .text(let text): ids += tokenizer.encode(text)
-            }
-            if ids.count >= capacity { break }
-        }
+        var (ids, sharedEnd) = turn.encode(tokenizer)
         guard ids.count < capacity, turn.limit > 0 else {
             try send("error context")
             return
