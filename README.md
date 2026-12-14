@@ -2,7 +2,7 @@
 
 **Fastest and most efficient local multimodal inference for LFM3 Omni in our M5 Air benchmarks.** MetalEngine beat both Ollama and MLX-VLM on average response time and peak memory.
 
-MetalEngine runs text, vision and speech on Apple Silicon in Swift with custom Metal kernels tuned for the M5. It reads weights directly from your Ollama model store and runs without an Ollama server.
+MetalEngine runs text, images, video and speech on Apple Silicon in Swift with custom Metal kernels tuned for the M5. It reads weights directly from your Ollama model store and runs without an Ollama server.
 
 On a **24 GB M5 MacBook Air**, MetalEngine delivered **115.5 tokens/s** in the CLI, **333.8 tokens/s** across four simultaneous requests and **92.7 tokens/s** over 15 minutes of cached 32K decoding.
 
@@ -20,6 +20,8 @@ Both engines used the same LFM3 Omni checkpoint on the same Mac. The [benchmark 
 | [Streaming text over HTTP](#streaming-text-over-localhost) | **111.6 tok/s** | 84.1 tok/s | **33% higher** |
 | [Four concurrent text requests](#text-generation) | **333.8 tok/s** | 261.8 tok/s | **28% higher** |
 | [Time to first playable audio](#speech-generation) | **53 ms** | 74 ms | **28% lower** |
+
+**[Live transcription](#live-transcription)** works straight from the microphone with `./metal listen --mic`. The [Ollama 0.40.19 CLI](https://github.com/ollama/ollama/blob/v0.40.19/cmd/interactive.go#L50) accepts WAV files but has no built-in microphone mode that updates the transcript as you speak.
 
 ## MetalEngine vs MLX-VLM
 
@@ -50,9 +52,10 @@ swift build -c release --product lfm3-check
 
 - **Stream text** from a prompt or stdin. Use `--no-stats` for a quiet pipeline.
 - **Chat** with up to 32,768 tokens of context. Use `/reset` to clear the conversation and `/exit` to quit.
+- **Transcribe speech** with [`./metal listen --mic`](docs/USAGE.md#live-transcription). Follow live drafts and press Return for the final transcript.
 - **Benchmark your Mac** with `./metal bench --runs 5 --max-tokens 128`.
 - **Connect an application** through the [local chat completions API](docs/USAGE.md#local-text-api) or launch an [OpenCode session](agent/README.md).
-- **Work with media** by [asking a spoken question about an image](docs/USAGE.md#mixed-requests-and-sampled-video), sampling video frames or [synthesizing speech](docs/USAGE.md#speech-generation).
+- **Work with media** by [asking a spoken question about an image](docs/USAGE.md#mixed-requests-and-sampled-video), [analyzing video with synchronized sound](#native-video) or [synthesizing speech](docs/USAGE.md#speech-generation).
 - **Query documents** with [source excerpts and identifier verification](docs/USAGE.md#answer-questions-about-a-local-document).
 
 ## Results on the M5 Air
@@ -104,9 +107,43 @@ The CLI defaults to the NVFP4 output head. Choose `--head bf16` for the checkpoi
 | Four overlapping spoken-image requests, whole batch | **1.27 s** | 2.35 s |
 | Largest process peak | **2,443 MB** | 4,690 MB |
 | Largest within-request p95 footprint | **2,377 MB** | 4,690 MB |
-| Speech transcription, median of three trials | **258 ms** | 302 ms |
+| Whole-file transcription, median of three trials | **258 ms** | 302 ms |
 
 MetalEngine used **at least 46.8% less peak memory** across all 12 pairs and **at least 48.3% less p95 memory**. The complete-response averages cover the correctly answered inputs. Both engines missed the OCR case, which remains in the chart and memory results.
+
+### Native video
+
+Ask about what happened, when it happened and what you heard. MetalEngine reads MP4 files directly and uses VideoToolbox for hardware decoding on the M5.
+
+| LFM3 Omni capability | MetalEngine |
+|---|---|
+| Direct MP4 input | ✅ H.264 and HEVC hardware decoding verified |
+| Frame sampling | ✅ Targets 2 fps with 4–384 frames and adaptive resolution |
+| Timestamp-aware input | ✅ Playback timestamps identify each frame pair |
+| Temporal frame pairing | ✅ Two successive samples share each visual patch |
+| Integrated soundtrack | ✅ Synchronized audio with an optional spoken question |
+
+[Run a video query](docs/USAGE.md#video-with-sound) · [Video regression checks](evals/multimodal/video.swift)
+
+### Live transcription
+
+Watch the transcript update as you speak. Press Return to finish. MetalEngine writes drafts to stderr and the final transcript to stdout, so you can save just the result.
+
+```sh
+./metal listen --mic > transcript.txt
+```
+
+Across four clips replayed at speaking speed, the median delay from the end of a word until it appeared and stopped changing was **400 ms**. The median time to finalize was **143 ms**.
+
+| Median latency on the M5 Air | Previous MetalEngine | Current MetalEngine |
+|---|---:|---:|
+| First draft from stream start | 1.53 s | 1.53 s |
+| Word end to stable text | 958 ms | **400 ms** |
+| Last audio packet to final transcript | 306 ms | **143 ms** |
+
+Both builds matched all 54 reference words in both passes. A separate [proper-name check](evals/multimodal/listen-names.jsonl) matched **18 of 18** sentences across nine names and two synthetic voices.
+
+[Microphone, PCM and Swift API](docs/USAGE.md#live-transcription) · [Latency measurements and replay instructions](evals/multimodal/listen-latency.md)
 
 ### Speech generation
 
@@ -138,7 +175,7 @@ Each column represents a separate session. Wattage is the [measured device-wide 
 
 ## Inside the engine
 
-- **[Metal kernels](Sources/MetalEngine/Shaders/)** unpack NVFP4 weights into tiles shared across SIMD groups and use TensorOps for vision projections.
+- **[Metal kernels](Sources/MetalEngine/Shaders/)** share unpacked NVFP4 weights across SIMD groups and [fuse vision projections with SwiGLU](evals/m5-air/vision/#fused-vision-feed-forward-layer) using Metal 4 TensorOps.
 - **[Long-context decoding](Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift)** combines an INT8 full-attention cache with FP32 sliding attention and overlaps CPU command encoding with GPU execution.
 - **[Continuous batching](Sources/MetalEngine/Scheduling/ContinuousBatch.swift)** shares weight projections across active requests while keeping each sequence’s attention and convolution state independent.
 - **[Multimodal inference](docs/USAGE.md#mixed-requests-and-sampled-video)** projects audio and visual features into the language model. Streaming vision attention supports up to 8,192 prepared patches on supported hardware.

@@ -10,6 +10,12 @@ Use one split per run and report each separately.
 
 Once you inspect a holdout, treat it as seen. Move any case used for tuning to development. Keep a known failure as a regression and preserve its original expected answer. A rerun cannot restore holdout status. If you inspect a set outside this workflow, record it as development before another evaluation.
 
+## Live transcription regression
+
+After the release build run `python3 -B evals/multimodal/listen.py`. It feeds all 12 stored WAVs as PCM, checks draft and final-only output against whole-file inference or the digital-silence guard, and requires a draft before EOF on the short speech fixture. It also checks real-time delivery in 20 ms packets, cancellation after a draft, split samples, invalid input and the 20-second limit. The check never opens a microphone. Matching the model on non-speech measures parity only.
+
+See [live latency and name checks](multimodal/listen-latency.md) for the paired control, raw trials, word timing method and synthetic name probe.
+
 ## Run from the project root
 
 ```sh
@@ -17,10 +23,11 @@ swift build -c release
 python3 -B evals/test_check.py
 out=$(mktemp -d "$HOME/Dump/Scratch/metal-eval.XXXXXXXX")
 python3 -B evals/check.py regression evals/regression/documents.json "$out/docs"
+python3 -B evals/check.py regression evals/regression/linked-documents.json "$out/linked"
 python3 -B evals/check.py regression evals/regression/context.json "$out/context"
 ```
 
-The eight document cases include a regression for a wrong-version answer. An exit of 1 with a score means one or more answers failed. No score means the evaluation is incomplete. Keep failed and incomplete runs. Never replace their output directories. The context plan builds its own release benchmark, runs one reply per archived prompt and can take several minutes. See [setup and scoring](long-context/README.md). The checkpoint must match the recorded manifest and tokenizer.
+The eight original document cases include a wrong-version answer. The [12 linked-record checks](regression/linked-documents.json) cover conflicting and missing records, type-specific numeric references, swapped times, case, leading zeros and Unicode. The [40 development controls](m5-air/attention/README.md#answer-checks) also vary where the evidence appears. An exit of 1 with a score means one or more answers failed. No score means the evaluation is incomplete. Keep failed and incomplete runs. Never replace their output directories. The context plan builds its own release benchmark, runs one reply per archived prompt and can take several minutes. See [setup and scoring](long-context/README.md). The checkpoint must match the recorded manifest and tokenizer.
 
 For a new suite, invoke `python3 -B evals/check.py development PLAN.json NEW_OUTPUT` or use `holdout` once with a separately prepared, untouched suite. Have the evaluator choose the family before looking at answers. Use the same family for related prompts, seed changes, rewritten versions of the same task, crops, alternate encodings, clips from the same recording or duplicates in different orders. Do not split siblings across development and holdout. Plan paths are relative to the original manifest.
 

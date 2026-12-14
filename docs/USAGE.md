@@ -2,7 +2,7 @@
 
 Start with the [build and checkpoint setup](../README.md#quick-start). Run examples from the checkout root unless a section says otherwise.
 
-[Text commands](#text-commands) · [Local API](#local-text-api) · [OpenCode](#opencode-on-this-mac) · [Documents](#answer-questions-about-a-local-document) · [Media](#mixed-requests-and-sampled-video) · [Speech](#speech-generation) · [Input checks](#optional-local-input-checks) · [Batching](#concurrent-decoding)
+[Text commands](#text-commands) · [Local API](#local-text-api) · [OpenCode](#opencode-on-this-mac) · [Documents](#answer-questions-about-a-local-document) · [Media](#mixed-requests-and-sampled-video) · [Live transcription](#live-transcription) · [Speech](#speech-generation) · [Input checks](#optional-local-input-checks) · [Batching](#concurrent-decoding)
 
 ## Text commands
 
@@ -44,6 +44,18 @@ unset METALENGINE_KEY
 ```
 
 The server listens on IPv4 loopback, requires bearer authentication, rejects browser origins and exposes `/v1/models` and `/v1/chat/completions`. It streams or buffers one greedy text completion at a time. Send complete message history for follow-ups. The separate [batch executor](#concurrent-decoding) provides concurrent inference. Use the [media command](#mixed-requests-and-sampled-video) for image, video and audio inputs.
+
+### Conversation reuse
+
+Each worker is a single trust boundary. Use separate workers and keys for unrelated users. Keep sending the complete chat history. The worker tokenizes it and selects the longest **exact** saved prefix with at least one new token. The API reports the number reused in `usage.prompt_tokens_details.cached_tokens`. Editing an earlier token rules out any continuation that depends on it.
+
+- The active chat continues directly. When you switch chats, the worker saves the consumed token IDs, sliding windows and convolution history. It keeps untouched full-attention keys and values in the same GPU buffers, copying only 128-token blocks that a restore, prompt or maximum-length reply could overwrite.
+- Shared system instructions and tool definitions can reuse the last complete 512-token block boundary in the initial system message. The checkpoint stays immutable while each branch advances. Shorter instructions are processed normally to preserve prefill chunking.
+- The default **64 MiB** budget covers inactive token IDs and copied state. The worker keeps up to 16 prefixes, favoring recent entries that fit. Model weights, the active session and temporary work buffers use additional memory. macOS memory pressure clears inactive entries.
+- A short interruption can leave most of a 32K chat intact. Two unrelated long chats can require more space. When a prefix no longer fits, the worker drops it and processes the supplied history again on return. Use `./metal serve --prefix-cache-mib 256` to allow larger overlaps.
+- Set `--prefix-cache-mib 0` to keep only the active conversation. Restarting the worker clears all history. The engine writes no prefix data to disk. A cancelled turn cannot become a saved continuation. A fully processed shared instruction block may remain reusable.
+
+[Replay and isolation checks](../agent/README.md#local-checks) cover interleaved requests and the system and tool paths. Reuse reduces time spent processing repeated input. Fresh prompts and token generation still run through the same kernels.
 
 ## OpenCode on this Mac
 
@@ -106,10 +118,41 @@ to four requests. For example, replace the paths with local files.
 Use a nonempty prompt (up to 32,768 UTF-8 bytes), optional WAV (up to
 20 seconds), and at most one image or movie per request. Output limits
 default to 64 tokens and range from 1 to 1,024 within the context budget.
-Movies contribute 2–4 ordered stills (default 2), sampled at equal interval
-midpoints with longest side capped at 768 pixels. The movie soundtrack is
-ignored. Pass a separate WAV for a spoken question. Events between samples
-can be missed.
+
+### Video with sound
+
+Omit `frames` to use native LFM3-Omni video. The first audio track plays
+the role of the soundtrack. A separate `wave` follows the movie as a spoken
+question. Set `soundtrack` to `false` to mute only the movie.
+
+```json
+[{"video":"clip.mp4","prompt":"What happens just after the bell rings?"}]
+[{"video":"clip.mp4","wave":"question.wav","prompt":"Answer the spoken question about the video."}]
+[{"video":"clip.mp4","soundtrack":false,"wave":"question.wav","prompt":"Answer using only the visible action."}]
+```
+
+- **Native video** samples about two frames per second, distributed from
+  first to last in presentation order. It selects 4–384 frames or all
+  available frames for shorter inputs. Adjacent samples share a temporal
+  patch and a midpoint timestamp. An odd final frame pairs with itself.
+  Resolution adapts to the remaining context, the vision tower's patch
+  limit and the checkpoint budget of 12,288 visual tokens per video.
+  Brief events between samples can be missed.
+- **Soundtrack** uses the movie clock. The encoder processes mono 16 kHz
+  audio once and splits the embeddings at the first frame of each new
+  pair. An absent track produces a visual-only movie. The current audio
+  downsampler processes the entire track in memory, so a soundtrack ending
+  after 192 seconds returns an error. Trim the clip or mute its soundtrack.
+- **Lightweight mode** uses explicit `frames` from 2 through 4. It takes
+  ordered still images at equal interval midpoints with the longest side
+  capped at 768 pixels. It ignores the soundtrack, accepts a separate WAV
+  and rejects `soundtrack: true`. A soundtrack option requires a video.
+- **Inspection** uses `sampleTimes` for the actual sampled seconds. When any
+  request uses native video, `videoInfo` has one entry per request with
+  null for other modes. It reports resized width and height, pair midpoint
+  timestamps, soundtrack token counts per pair and independent question
+  tokens. `hardwareDecoded` is true only for verified hardware decoding
+  through VideoToolbox. Other codecs can fall back to AVFoundation.
 
 Preparation runs in input order before generation. Each media prompt is
 prefilled separately, then active requests share decode. Projected spans
@@ -121,6 +164,45 @@ completion times are measured from the start of preparation through the
 scheduler step that produced each event. They exclude output decoding and
 delivery. `maxActive` counts unfinished rows after a step. `peakMB` is the
 process high-water mark, including earlier requests on the same process.
+
+## Live transcription
+
+Run `./metal listen --mic`, wait for **Listening**, then speak. Press Return to finish or Ctrl-C to cancel. Capture stops automatically at 20 seconds. The first time, [macOS asks for microphone permission](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media). You can review it in System Settings → Privacy & Security → Microphone. Audio stays in memory.
+
+```sh
+./metal listen --mic
+./metal listen --mic --final-only
+./metal listen < utterance.s16le
+```
+
+The pipe reads **raw 16 kHz mono signed 16-bit little-endian PCM** and finishes at EOF. It rejects empty, incomplete and over-20-second input. A recorder can write arbitrary packet sizes. To try a fixture without granting microphone access, strip its WAV container using Python.
+
+```sh
+python3 -c 'import sys,wave; w=wave.open("evals/m5-air/repro/fixtures/fox396.wav"); sys.stdout.buffer.write(w.readframes(w.getnframes()))' | ./metal listen
+```
+
+- After the first 1.28 seconds of audio, the stream checks for changed text every 160 ms of audio, widening to 320 ms around ten seconds. Decoding time and pauses affect when text appears on stderr. A draft replaces the previous hypothesis and can change. Short clips may finish before any draft appears. A terminal shows the latest line, and redirected stderr records each update.
+- Stdout receives the final transcript once. The decoder uses the same BF16 vocabulary head, FP32 cache, prompt and suppression rules as the single-item media command. Each pass has a 128-token output limit. On M5 the decoder reuses unchanged audio within this utterance and checks proposed tokens from the previous draft against the current audio. Stopping capture can interrupt a draft. The final pass still consumes the complete recording.
+- `--final-only` skips provisional decoding. Both modes process incoming audio incrementally. Exact digital silence returns `NO SPEECH`. Noise or music can still trigger invented words. For a complete WAV already on disk, use the [media command](#mixed-requests-and-sampled-video).
+
+### Swift stream
+
+Create one [LFM3TranscriptionStream](../Sources/MetalEngine/Models/LFM3/Audio/TranscriptionStream.swift) per utterance. Send normalized mono Float PCM at one fixed rate from 8 to 192 kHz. Call serially on a worker outside the audio callback. Discard the stream after an error or `finish()`.
+
+```swift
+import MetalEngine
+
+func transcribe(_ packets: [[Float]], rate: Int, onDraft: (String) -> Void) throws -> String {
+    let store = try OllamaModel(name: "lfm3-omni:latest")
+    let stream = try LFM3TranscriptionStream(store: store, sampleRate: rate)
+    for packet in packets {
+        if let draft = try stream.push(packet) { onDraft(draft) }
+    }
+    return try stream.finish()
+}
+```
+
+The encoder preserves overlapping STFT samples, convolution history, sliding attention and absolute positions. Before 64 encoder tokens, previews use disposable CPU state. At 64 tokens the encoder can use the same TensorOps path as a complete clip. If a Metal operation fails, the encoder rebuilds its history from the retained downsampled rows on CPU. The [encoder measurements](../evals/m5-air/second-pass/GREENS.md#5-streaming-audio-encoding) exclude draft decoding.
 
 ## Speech generation
 

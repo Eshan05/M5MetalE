@@ -4,13 +4,50 @@
 
 [Rebuild the published report or collect new measurements](repro/) with the pinned environment, benchmark inputs and archive checksums.
 
+[M5 experiment tracker](second-pass/) records batched INT8 attention, SIMD softmax, lossless KV storage and independent GPU dispatches.
+
+[Automated TensorOps tile search](tile-search/) records the double-buffering experiments and full-model prompt timings. The runtime retains the original schedule.
+
+[Six M5 experiments](experiments/) cover compressed prefill, streaming interruptions, visual feature reuse, video overlap, batched projections and speculative verification.
+
 [Four-row experiments](energy/fused.md) compare the post-fusion layouts and GPU handoff.
 
 [Feed-forward normalization and weight layout comparisons](ffn/) cover matched 4K and 32K prepared generation and isolated GPU timings.
 
 [December 13 optimization measurements](sweep/) cover image preparation, normalization, attention and batching.
 
-[Grouped-attention results](attention/) include the INT8 dispatch change and the separate 32K precision experiment.
+[Grouped-attention results](attention/) cover the INT8 decode dispatch, [32K prefill and answer checks](attention/#long-context-prefill) and the separate cache precision experiment.
+
+### 32K conversation reuse
+
+[Paired worker runs](prefix-cow.csv) · [Logit checks](prefix-logits.txt) · [Replay instructions](../../agent/README.md#prefix-replay)
+
+Two runs reversed the order of the same NVFP4 worker with 0 and 64 MiB of inactive storage. After a short interruption the worker reused 32,621 of 32,644 tokens. Two separate requests with identical system instructions reused 32,256 of 32,628 tokens. Generated events and finish reasons matched in every pair.
+
+| 32K replay | Inactive cache off | 64 MiB copy-on-write cache |
+|---|---:|---:|
+| Resume after short interruption, first event | 14.87–16.86 s | 91–112 ms |
+| Branch from shared instructions, first event | 15.67–16.73 s | 288–304 ms |
+| Worker peak across both, decimal MB | 1,806–1,807 | 1,809 |
+
+The paired increases were 3 MB and 2 MB (0.17% and 0.11%). These are lifetime physical footprint peaks rounded to the nearest MB, measured with macOS `ledger_phys_footprint_peak`. The differences describe these replays only. They do not measure the allocated size of each cache entry or a change in decode speed.
+
+After the paired run, a slot accounting fix reserved one of the 16 slots for a restored shared checkpoint. The paired workload never filled the slots. The final build matched all 128,000 next-token logits bit for bit at 16 restoration points with identical prefill chunking.
+
+**Two unrelated 32K chats.** In a [separate eviction check](prefix-overlap.csv), a second 32,621-token prompt replaced the short interruption. The default 64 MiB budget dropped the first chat and replayed it on return (19.35 s, 1,809 MB peak). With inactive caching disabled the return took 18.10 s at 1,807 MB. The optional 256 MiB budget reused 32,621 tokens and returned in 147 ms at 1,964 MB peak (8.7% above disabled). All three produced identical events. Each mode ran once in that order with a shared uncached reference. These timings illustrate eviction behavior, not a controlled estimate of cold prefill speed.
+
+### Earlier full snapshots
+
+[Prefix cache measurements](prefix-cache.csv) and [replay instructions](../../agent/README.md#prefix-replay) cover returning to an earlier conversation and branching under identical system instructions. The NVFP4 comparison used the previous single-conversation worker (`Sources/Runtime/AgentWorker.swift` from `a4b3ed5`) with the same prefill kernels. The BF16 reference used the new worker with a zero inactive budget. The `mib` column records the inactive budget, with zero for the original worker.
+
+| NVFP4 input | Tokens reused | Previous first token | With reuse | Paired runs |
+|---|---:|---:|---:|---:|
+| Resumed conversation, 1,199 tokens | 1,176 | 361.5 ms | 37.3 ms | 4 |
+| Shared system block, 1,183 tokens | 1,024 | 351.4 ms | 56.2 ms | 4 |
+| Resumed conversation, 32,644 tokens | 32,621 | 14,808 ms | 104 ms | 1 |
+| Shared system block, 32,628 tokens | 32,256 | 15,319 ms | 280 ms | 1 |
+
+Values are medians for the short prompts. The near-limit pair used `--rows 4200 --rounds 1`. It illustrates a cache hit on repeated input. First-time prefill and sustained decode are separate measurements. All paired output digests matched. The near-limit process peak across both requests rose from 1,829 to 2,237 MB. The 256 MiB cap applies to saved state and token IDs only. With two short BF16 pairs, resumed requests took a median 39.9 ms with reuse versus 367.0 ms without it.
 
 [Paired-row GPU energy measurements](energy/) include the 32K screen, confirmation and longer check, with a standalone scorer.
 
@@ -129,6 +166,8 @@ The media table includes the shapes, highlighted field and globe in the image sp
 The native silence guard skips model execution on exact digital silence. It accounts for the abstention difference. Both produced words for the musical tone and noise. No side won across all categories. The [long-context archive](prepared.jsonl) is a separate test. Its raw document questions bypass source verification.
 
 ## What limits decode?
+
+The [same-model verification experiment](speculation/) tests how many predictions can share a weight read, with greedy output checks, token gaps and energy measurements.
 
 | Logical read in a 32K step | Bytes |
 |---|---:|
