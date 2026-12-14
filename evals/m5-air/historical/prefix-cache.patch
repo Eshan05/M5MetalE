@@ -1,0 +1,8 @@
+--- a/Models/LFM3/Text/LFM3GPU.swift
++++ b/Models/LFM3/Text/LFM3GPU.swift
+@@ -172 +172 @@
+-enum Int8KV {
++private enum Int8KV {
+@@ -184 +184 @@
+-    package static let prefillBatchSize = 512
++    fileprivate static let prefillBatchSize = 512

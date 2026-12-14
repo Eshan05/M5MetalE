@@ -1,0 +1,85 @@
+--- a/main.swift
++++ b/main.swift
+@@ -1,0 +1,12 @@
++import CryptoKit
++import Foundation
++func measuredPeakMB() -> Double? {
++    var info = task_vm_info_data_t()
++    var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)
++    let r = withUnsafeMutablePointer(to: &info) { p in
++        p.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
++            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n)
++        }
++    }
++    return r == KERN_SUCCESS ? Double(info.ledger_phys_footprint_peak)/1e6 : nil
++}
+@@ -57,0 +70 @@
++    var overlap = false
+@@ -114 +126,0 @@
+-        let frames = try await movie.frames(width: grid.width, height: grid.height)
+@@ -116 +128,2 @@
+-        for i in labels.indices {
++        var i = 0
++        func appendPair(_ a: [UInt8], _ b: [UInt8]) throws {
+@@ -118,2 +131 @@
+-            let pair = LFM3ImagePreprocess.packPair(frames.rgb[2 * i], frames.rgb[min(2 * i + 1, frames.rgb.count - 1)],
+-                                                   height: grid.height, width: grid.width)
++            let pair = LFM3ImagePreprocess.packPair(a, b, height: grid.height, width: grid.width)
+@@ -126,0 +139 @@
++            i += 1
+@@ -127,0 +141,12 @@
++        if overlap {
++            for try await frame in movie.pairs(width: grid.width, height: grid.height) {
++                try appendPair(frame[0], frame[1])
++            }
++        } else {
++            let frames = try await movie.frames(width: grid.width, height: grid.height)
++            precondition(frames.hardware)
++            for j in labels.indices {
++                try appendPair(frames.rgb[j*2], frames.rgb[min(j*2+1, frames.rgb.count-1)])
++            }
++        }
++        precondition(i == labels.count)
+@@ -130 +155 @@
+-        return NativeVideo.Info(hardwareDecoded: frames.hardware, width: grid.width, height: grid.height,
++        return NativeVideo.Info(hardwareDecoded: true, width: grid.width, height: grid.height,
+@@ -229,0 +255 @@
++        runner.overlap = line.first == " "
+@@ -230,0 +257,2 @@
++        print("0 0 0")
++        fflush(stdout)
+@@ -235,0 +264,2 @@
++
++try await runMediaBatch(serial: true)
+--- a/NativeVideo.swift
++++ b/NativeVideo.swift
+@@ -164 +164,21 @@
+-    private func hardwareFrames(resize: (CGImage) throws -> [UInt8]) throws -> [[UInt8]] {
++    // Disposable hardware-only probe on immutable fixtures. Retains the
++    // original frame map so the exact sample coverage check still runs.
++    nonisolated func pairs(width: Int, height: Int) -> AsyncThrowingStream<[[UInt8]], Error> {
++        let path = asset.url.path
++        return AsyncThrowingStream { sink in
++            Task.detached {
++                do {
++                    let reader = try await NativeVideo(path: path, soundtrack: false)
++                    _ = try reader.hardwareFrames(onPair: { sink.yield($0) }) { image in
++                        let rgb = try LFM3ImagePreprocess.decodeRGB(image)
++                        return LFM3ImagePreprocess.resizeBicubic(rgb.rgb, width: rgb.width, height: rgb.height,
++                                                               targetWidth: width, targetHeight: height)
++                    }
++                    sink.finish()
++                } catch { sink.finish(throwing: error) }
++            }
++        }
++    }
++
++    private func hardwareFrames(onPair: (([[UInt8]]) -> Void)? = nil, resize: (CGImage) throws -> [UInt8]) throws -> [[UInt8]] {
++        var sent = 0
+@@ -193,0 +214,6 @@
++            while let onPair, sent < times.count,
++                  let a = result[times[sent].seconds],
++                  let b = result[times[min(sent+1,times.count-1)].seconds] {
++                onPair([a,b])
++                sent += 2
++            }

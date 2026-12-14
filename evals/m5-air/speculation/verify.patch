@@ -1,0 +1,181 @@
+--- Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
++++ Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
+@@ -1635,10 +1635,18 @@
+     }
+
++    // A non-nil trail means consecutive positions in one session. A nil trail
++    // preserves the ordinary scheduler's independent sessions.
+     private func batchedOperator(_ layer: GPULayer, index: Int, rows: [LFM3Session],
+-                                 input: MTLBuffer) throws -> MTLBuffer {
++                                 input: MTLBuffer, trail: [Int: MTLBuffer]?) throws -> MTLBuffer {
+         let count = rows.count, h = config.hiddenSize
+         if let up = layer.inProj, let down = layer.outProj, let kernel = layer.convKernel {
+             let p = try projectBatch(up, input, count)
+             let g = try scratch(h * count)
++            if let trail {
++                try ctx.run(ctx.pipeline("conv_verify", in: "lfm3_ops"),
++                    buffers: [(p, 0), (rows[0].convHistory[index]!, 1), (kernel, 2), (g, 3), (trail[index]!, 4)],
++                    constants: [(UInt32(count), 5), (UInt32(h), 6), (UInt32(config.convLCache), 7)], threads: h)
++                return try projectBatch(down, g, count)
++            }
+             for (i, session) in rows.enumerated() {
+                 try ctx.run(ctx.pipeline("conv_chunk", in: "lfm3_ops"),
+@@ -1659,5 +1667,39 @@
+         // Outside the short, uncompressed prefix use the existing per-session path.
+         let sliding = layer.type == "sliding_attention"
+-        if (2...4).contains(count), config.headDim == 128, let qw = layer.qNorm, let kw = layer.kNorm,
++        let s = rows[0], start = s.position
++        // The probe uses the M5 Omni layout, 256-row sliding window and
++        // full INT8 cache. If the split count or tile changes, fall through
++        // to exact row-by-row attention for this block.
++        let tile = sliding ? 128 : (start + 1 >= 8192 ? 512 : (start + 1 <= 4096 ? 64 : 256))
++        let tiles = sliding ? 2 : start / tile + 1
++        let stable = sliding || ((start + count - 1) / tile + 1 == tiles &&
++                                (start + 1 >= 8192 || start + count < 8192))
++        if trail != nil, start >= 256, stable, let qw = layer.qNorm, let kw = layer.kNorm {
++            let mask = sliding ? s.slidingCacheMask : UInt32.max
++            let qr = try scratch(count * h)
++            let keys = s.kCache[index]!, values = s.vCache[index]!
++            let kr = sliding ? keys : try scratch(count * 512)
++            let theta = sliding ? config.slidingRopeTheta : config.fullRopeTheta
++            let rotated = sliding ? 64 : Int(128 * config.fullPartialRotary) / 2
++            try run("prepare_qkv", library: "lfm3_prepare",
++                    buffers: [(batch.q,0),(batch.k,1),(batch.v,2),(qw,3),(kw,4),(qr,5),(kr,6),(values,7),(keys,8)],
++                    constants: [(UInt32(rotated),9),(UInt32(start),10),(mask,11)],
++                    floats: [(config.normEps,12),(theta,13)], groups: count * 24, threadsPerGroup: 128)
++            let parts = try scratch(count * tiles * h), stats = try scratch(count * tiles * 32)
++            let shared = [(qr,0),(keys,1),(values,2),(parts,3),(stats,4)]
++            if sliding {
++                try run("attention_split_sliding", buffers: shared,
++                        constants: [(16,5),(4,6),(UInt32(start+1-256),7),(256,8),(128,9),(mask,10)],
++                        groups: count * 32, threadsPerGroup: 128)
++            } else {
++                try run("verify_gqa", library: "lfm3_gqa", buffers: shared,
++                        constants: [(UInt32(start),5),(UInt32(count),6),(UInt32(tile),7),(UInt32(tiles),8)],
++                        groups: count * tiles * 4, threadsPerGroup: 128)
++            }
++            try run("attention_split_reduce", buffers: [(parts,0),(stats,1),(batch.gate,2),(batch.result,3)],
++                    constants: [(16,4),(UInt32(tiles),5)], groups: count*16, threadsPerGroup: 32)
++            return try projectBatch(o, batch.result, count)
++        }
++        if trail == nil, (2...4).contains(count), config.headDim == 128, let qw = layer.qNorm, let kw = layer.kNorm,
+            rows.allSatisfy({ $0.position < 255 &&
+                (sliding ? $0.position < config.slidingWindow && UInt32($0.position) <= $0.slidingCacheMask
+@@ -1696,5 +1738,5 @@
+             poolIndex = next
+             let sliding = layer.type == "sliding_attention"
+-            _ = try attentionCached(layer, input, 1, startPos: session.position,
++            _ = try attentionCached(layer, input, 1, startPos: session.position + (trail == nil ? 0 : i),
+                                     extended: session.maxContext > 4096,
+                                     precision: sliding ? .float32 : session.fullAttentionCache,
+@@ -1769,5 +1811,5 @@
+
+     /// Called only by the scheduler with independent, capacity-checked sessions.
+-    func decodeStep(_ ids: [Int], sessions: [LFM3Session], suppressing: [UInt32]) throws -> [Int] {
++    func decodeStep(_ ids: [Int], sessions: [LFM3Session], suppressing: [UInt32], trail: [Int: MTLBuffer]? = nil) throws -> [Int] {
+         let n = sessions.count, h = config.hiddenSize
+         precondition(n == ids.count && (1...4).contains(n))
+@@ -1800,5 +1842,5 @@
+             poolIndex = first
+             try rmsRows(x: x, w: layer.operatorNorm, out: norm, rows: n, n: h)
+-            let op = try batchedOperator(layer, index: i, rows: sessions, input: norm)
++            let op = try batchedOperator(layer, index: i, rows: sessions, input: norm, trail: trail)
+             if let post = layer.postOperatorNorm {
+                 try rmsRowsAdd(x: op, w: post, into: x, rows: n, n: h)
+@@ -1831,5 +1873,5 @@
+             lastGPUSeconds += max(0, submitted.gpuEndTime - submitted.gpuStartTime)
+         }
+-        for session in sessions { session.position += 1 }
++        if trail == nil { for session in sessions { session.position += 1 } }
+         return selections.map { Int(read($0, count: 2)[1]) }
+     }
+--- Sources/MetalEngine/Shaders/lfm3_ops.metal
++++ Sources/MetalEngine/Shaders/lfm3_ops.metal
+@@ -727,6 +727,8 @@
+     threadgroup float4 numerators[4 * 32];
+     threadgroup float2 positions[4];
+-    split_attention(q, keys, values, partial, stats, heads, kvHeads, first, count, tile, gid, lane, simd,
+-                    cacheMask, numerators, positions);
++    const uint stride = heads * ((count + tile - 1) / tile);
++    const uint t = gid / stride;
++    split_attention(q + t*heads*32, keys, values, partial + t*stride*32, stats + t*stride, heads, kvHeads,
++                    first+t, count, tile, gid%stride, lane, simd, cacheMask, numerators, positions);
+ }
+
+@@ -739,6 +741,11 @@
+                                    constant uint &heads [[buffer(4)]],
+                                    constant uint &tiles [[buffer(5)]],
+-                                   uint head [[threadgroup_position_in_grid]],
++                                   uint gid [[threadgroup_position_in_grid]],
+                                    uint lane [[thread_index_in_simdgroup]]) {
++    const uint head = gid % heads, t = gid / heads;
++    partial += t * tiles * heads * 32;
++    stats += t * tiles * heads;
++    gate += t * heads;
++    out += t * heads * 32;
+     float maximum = -INFINITY;
+     for (uint i = lane; i < tiles; i += 32) maximum = max(maximum, stats[i * heads + head].x);
+@@ -994,2 +1001,24 @@
+     cache[row * width + i % width] = source[i];
+ }
++
++// Preserve every possible prefix of a short causal verification in one pass.
++// trail starts with the incoming history, then one new gated input per row.
++kernel void conv_verify(device const float *p [[buffer(0)]],
++                        device const float *history [[buffer(1)]],
++                        device const float *w [[buffer(2)]],
++                        device float *out [[buffer(3)]],
++                        device float *trail [[buffer(4)]],
++                        constant uint &n [[buffer(5)]],
++                        constant uint &h [[buffer(6)]],
++                        constant uint &k [[buffer(7)]],
++                        uint c [[thread_position_in_grid]]) {
++    for (uint i=0; i<k-1; ++i) trail[i*h+c] = history[i*h+c];
++    for (uint t=0; t<n; ++t) {
++        uint base = t*3*h+c;
++        trail[(k-1+t)*h+c] = p[base]*p[base+2*h];
++        float acc = 0;
++        for (uint j=0; j<k; ++j)
++            acc += w[c*k+k-1-j] * trail[(k-1+t-j)*h+c];
++        out[t*h+c] = acc*p[base+h];
++    }
++}
+--- Sources/MetalEngine/Shaders/lfm3_prepare.metal
++++ Sources/MetalEngine/Shaders/lfm3_prepare.metal
+@@ -8,7 +8,14 @@
+             device float *kr [[buffer(6)]], device uchar *vc [[buffer(7)]],
+             device uchar *kc [[buffer(8)]], constant uint &rot [[buffer(9)]],
+-            constant uint &pos [[buffer(10)]], constant uint &mask [[buffer(11)]],
++            constant uint &start [[buffer(10)]], constant uint &mask [[buffer(11)]],
+             constant float &eps [[buffer(12)]], constant float &theta [[buffer(13)]],
+-            uint group [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {
++            uint gid [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {
++    const uint t = gid / 24;
++    const uint pos = start + t, group = gid % 24;
++    q += t*2048;
++    qr += t*2048;
++    k += t*512;
++    v += t*512;
++    if (mask == 0xffffffffu) kr += t*512;
+     threadgroup float partial[32];
+     const bool compact = mask == 0xffffffffu;
+--- Sources/MetalEngine/Shaders/lfm3_gqa.metal
++++ Sources/MetalEngine/Shaders/lfm3_gqa.metal
+@@ -141,2 +141,17 @@
+     out[i] = half4(values[lane]) * scales[lane / 8];
+ }
++
++// Consecutive queries for one KV tile run adjacent to encourage cache reuse.
++// Every row retains its own causal bound, head grouping and reduction order.
++kernel void verify_gqa(device const float4 *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
++                        device const uchar *v [[buffer(2)]], device float4 *partial [[buffer(3)]],
++                        device float2 *stats [[buffer(4)]], constant uint &pos [[buffer(5)]],
++                        constant uint &n [[buffer(6)]], constant uint &tile [[buffer(7)]],
++                        constant uint &tiles [[buffer(8)]], uint gid [[threadgroup_position_in_grid]],
++                        uint lane [[thread_index_in_simdgroup]], uint warp [[simdgroup_index_in_threadgroup]]) {
++    threadgroup float4 numerators[4*4*32];
++    threadgroup float2 positions[4*4];
++    uint i = gid % n;
++    grouped_kv<4,true>(q+i*16*32,k,v,partial+i*tiles*16*32,stats+i*tiles*16,16,4,0,
++                       pos+1+i,tile,gid/n,lane,warp,numerators,positions);
++}

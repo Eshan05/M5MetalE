@@ -1,0 +1,177 @@
+--- a/Models/LFM3/Text/LFM3GPU.swift
++++ b/Models/LFM3/Text/LFM3GPU.swift
+@@ -861,7 +861,7 @@
+-        } else if tokens > 1 {
+-            let packed = try prefillActivation(ffnIn, cols: h, tokens: tokens)
+-            // For short prompts the extra live accumulator costs more than the
+-            // saved traffic. Fuse only the measured M5 prefill shapes.
+-            if (97...512).contains(tokens), h == 2048, f == 7680, ctx.device.supportsFamily(.apple10) {
+-                act = try projectMPP(layer.w1, packed: packed, tokens: tokens, swigluUp: layer.w3)
+-                try mark("\(index).w1w3")
++        } else {
++            let a: MTLBuffer
++            let b: MTLBuffer
++            if tokens > 1 {
++                let packed = try prefillActivation(ffnIn, cols: h, tokens: tokens)
++                a = try projectMPP(layer.w1, packed: packed, tokens: tokens)
++                b = try projectMPP(layer.w3, packed: packed, tokens: tokens)
+@@ -869,3 +869,7 @@
+-                let a = try projectMPP(layer.w1, packed: packed, tokens: tokens)
+-                let b = try projectMPP(layer.w3, packed: packed, tokens: tokens)
+-                try mark("\(index).w1w3")
++                a = try scratch(f)
++                b = try scratch(f)
++                try layer.w1.run(ctx, x: ffnIn, y: a)
++                try layer.w3.run(ctx, x: ffnIn, y: b)
++            }
++            try mark("\(index).w1w3")
++            if tokens > 1 {
+@@ -875,0 +880,3 @@
++            } else {
++                act = try scratch(f)
++                try elementwise("swiglu", a, b, act, count: f)
+@@ -877,8 +883,0 @@
+-        } else {
+-            let a = try scratch(f)
+-            let b = try scratch(f)
+-            try layer.w1.run(ctx, x: ffnIn, y: a)
+-            try layer.w3.run(ctx, x: ffnIn, y: b)
+-            try mark("\(index).w1w3")
+-            act = try scratch(f)
+-            try elementwise("swiglu", a, b, act, count: f)
+@@ -1364,6 +1363 @@
+-    private struct PrefillPipeline: Hashable {
+-        let tile: PrefillTile
+-        let swiglu: Bool
+-    }
+-
+-    private var prefillPipelines: [PrefillPipeline: MTLComputePipelineState] = [:]
++    private var prefillPipelines: [PrefillTile: MTLComputePipelineState] = [:]
+@@ -1388,35 +1381,0 @@
+-    // The final barrier also protects reuse of wTile by a second projection.
+-    inline auto project_tile(device const uint *w, device const uchar *scales, float g,
+-                             device bfloat *A, threadgroup bfloat (*wTile)[BLOCK_K],
+-                             int K, uint tm, uint tn, uint tid, uint tgsize, bool active) {
+-        constexpr int s = TILE_COLUMNS, M = QUERY_ROWS, bk = BLOCK_K;
+-        auto a0 = tensor(A + tm * M * K, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
+-        auto b = tensor(&wTile[0][0], dextents<int, 2>{bk, s}, array<int, 2>{1, bk});
+-        constexpr auto desc = matmul2d_descriptor(M, s, bk, false, true, false,
+-                                                   matmul2d_descriptor::mode::multiply_accumulate);
+-        matmul2d<desc, execution_simdgroup> op;
+-        auto acc = op.get_destination_cooperative_tensor<decltype(a0), decltype(b), float>();
+-        for (int i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
+-        for (int k0 = 0; k0 < K; k0 += bk) {
+-            constexpr uint blocksPerRow = bk / 16;
+-            for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
+-                uint r = block / blocksPerRow;
+-                uint offset = (block % blocksPerRow) * 16;
+-                uint row = tn * s + r;
+-                uint kk = uint(k0) + offset;
+-                float sc = e4m3_to_float(scales[row * (K / 16) + kk / 16]) * g;
+-                uint first = w[row * (K / 8) + kk / 8];
+-                uint second = w[row * (K / 8) + kk / 8 + 1];
+-                for (uint j = 0; j < 8; ++j) {
+-                    wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
+-                    wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
+-                }
+-            }
+-            threadgroup_barrier(mem_flags::mem_threadgroup);
+-            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
+-            if (active) op.run(a, b, acc);
+-            threadgroup_barrier(mem_flags::mem_threadgroup);
+-        }
+-        return acc;
+-    }
+-
+@@ -1427,6 +1385,0 @@
+-    #ifdef FUSE_SWIGLU
+-                           device ushort *C [[buffer(4)]],
+-                           device const uint *w3 [[buffer(10)]],
+-                           device const uchar *scales3 [[buffer(11)]],
+-                           device const float *gscale3 [[buffer(12)]],
+-    #else
+@@ -1434 +1386,0 @@
+-    #endif
+@@ -1457,11 +1409,23 @@
+-        auto acc = project_tile(w, scales, gscale[0], A, wTile, K, tm, tn, tid, tgsize, active);
+-    #ifdef FUSE_SWIGLU
+-        auto up = project_tile(w3, scales3, gscale3[0], A, wTile, K, tm, tn, tid, tgsize, active);
+-        if (active) {
+-            auto u = up.begin();
+-            for (auto it = acc.begin(); it != acc.end(); ++it, ++u) {
+-                const auto xy = acc.get_multidimensional_index(it);
+-                uint idx = (tm * M + xy[1]) * N + tn * s + xy[0];
+-                float v = *it;
+-                uint bits = as_type<uint>(v / (1.0f + exp(-v)) * *u);
+-                C[idx] = ushort((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
++        auto a0 = tensor(A + tm * M * K, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
++        auto b = tensor(&wTile[0][0], dextents<int, 2>{bk, s}, array<int, 2>{1, bk});
++        auto c = tensor(C + yOffset + tm * M * N + tn * s, dextents<int, 2>{s, M}, array<int, 2>{1, N});
++        constexpr auto desc = matmul2d_descriptor(M, s, bk, false, true, false,
++                                                   matmul2d_descriptor::mode::multiply_accumulate);
++        matmul2d<desc, execution_simdgroup> op;
++        auto acc = op.get_destination_cooperative_tensor<decltype(a0), decltype(b), float>();
++        for (int i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
++        const float g = gscale[0];
++        for (int k0 = 0; k0 < K; k0 += bk) {
++            constexpr uint blocksPerRow = bk / 16;
++            for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
++                uint r = block / blocksPerRow;
++                uint offset = (block % blocksPerRow) * 16;
++                uint row = tn * s + r;
++                uint kk = uint(k0) + offset;
++                float sc = e4m3_to_float(scales[row * (K / 16) + kk / 16]) * g;
++                uint first = w[row * (K / 8) + kk / 8];
++                uint second = w[row * (K / 8) + kk / 8 + 1];
++                for (uint j = 0; j < 8; ++j) {
++                    wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
++                    wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
++                }
+@@ -1468,0 +1433,4 @@
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
++            if (active) op.run(a, b, acc);
++            threadgroup_barrier(mem_flags::mem_threadgroup);
+@@ -1470,2 +1437,0 @@
+-    #else
+-        auto c = tensor(C + yOffset + tm * M * N + tn * s, dextents<int, 2>{s, M}, array<int, 2>{1, N});
+@@ -1473 +1438,0 @@
+-    #endif
+@@ -1477,3 +1442,2 @@
+-    private func mppPrefillPSO(_ tile: PrefillTile, swiglu: Bool) throws -> MTLComputePipelineState {
+-        let key = PrefillPipeline(tile: tile, swiglu: swiglu)
+-        if let existing = prefillPipelines[key] { return existing }
++    private func mppPrefillPSO(_ tile: PrefillTile) throws -> MTLComputePipelineState {
++        if let existing = prefillPipelines[tile] { return existing }
+@@ -1486,4 +1450 @@
+-        // Match the standalone swiglu_bf16 division, exponential and RNE cast.
+-        if swiglu { options.mathMode = .safe }
+-        let source = (swiglu ? "#define FUSE_SWIGLU\n" : "")
+-            + "#define QUERY_ROWS \(tile.rows)\n#define BLOCK_K \(tile.blockK)\n"
++        let source = "#define QUERY_ROWS \(tile.rows)\n#define BLOCK_K \(tile.blockK)\n"
+@@ -1496 +1457 @@
+-        prefillPipelines[key] = pso
++        prefillPipelines[tile] = pso
+@@ -1515,3 +1476 @@
+-    /// With an up projection, return packed BF16 SwiGLU rows directly for w2.
+-    private func projectMPP(_ linear: NVFP4Linear, packed: MTLBuffer, tokens: Int,
+-                            swigluUp: NVFP4Linear? = nil) throws -> MTLBuffer {
++    private func projectMPP(_ linear: NVFP4Linear, packed: MTLBuffer, tokens: Int) throws -> MTLBuffer {
+@@ -1552 +1511 @@
+-        let pso = try mppPrefillPSO(tile, swiglu: swigluUp != nil)
++        let pso = try mppPrefillPSO(tile)
+@@ -1554,9 +1513 @@
+-        let y = try scratch(mp * linear.rows / (swigluUp == nil ? 1 : 2))
+-        var buffers: [(MTLBuffer, Int, Int)] = [
+-            (w.packed, 0, 0), (w.scales, 0, 1), (w.global, 0, 2), (packed, 0, 3), (y, 0, 4)
+-        ]
+-        if let up = swigluUp {
+-            precondition(up.rows == linear.rows && up.cols == linear.cols)
+-            let u = up.mppBuffers
+-            buffers += [(u.packed, 0, 10), (u.scales, 0, 11), (u.global, 0, 12)]
+-        }
++        let y = try scratch(mp * linear.rows)
+@@ -1564 +1515,2 @@
+-            pso, buffers: buffers,
++            pso,
++            buffers: [(w.packed, 0, 0), (w.scales, 0, 1), (w.global, 0, 2), (packed, 0, 3), (y, 0, 4)],

@@ -1,0 +1,4 @@
+Apple M5 Version 26.6 (Build 25G72) Metal 4.0
+destination compiled
+left_input compiled
+right_input compiled

@@ -2,9 +2,11 @@
 
 The [original report](../README.md) spans multiple builds. [Rebuild its measurements](../repro/README.md#rebuild-the-historical-report) from the recorded inputs, or run the same workloads on the library in this checkout. The [December 14 rerun](../rerun-2026-12-14/) uses the second approach.
 
+The [early experiment tables](observations.md) also record rejected variants and quality failures across builds.
+
 ## What survived
 
-[restore.py](restore.py) reconstructs the [pre-tuning attention, convolution and projection sources](prefill.patch) in a temporary directory. For the three full library snapshots it also restores the [vision tile order](vision-order.patch) before applying the version-specific patch. The original file hashes verify the result. See the [projection check](../vision/README.md) for the current implementation.
+[restore.py](restore.py) first reverses [live transcript verification](live-decode.patch), [incremental audio encoding](streaming-audio.patch), [batched INT8 attention](batch-attention.patch), [SwiGLU prefill fusion](prefill-swiglu.patch), [banded attention](banded-prefill.patch), [prefix cache helper visibility](prefix-cache.patch), [document field selection](document-lookup.patch), [grouped text prefill](long-prefill.patch) and the [M5 prefill schedule](prefill-schedule.patch), then reconstructs the [pre-tuning attention, convolution, projection and TensorOps sources](prefill.patch) in a temporary directory. For the three full library snapshots it also restores the [vision tower and image preprocessing](vision-order.patch) before applying the version-specific patch. The original file hashes verify the result. See the [projection check](../vision/README.md) for the current implementation.
 
 [drivers.json](drivers.json) pins 29 original files by path in history.zip and SHA-256. The files in [drivers](drivers/) retain their original bytes, including old sibling paths. Run measure.py from this checkout. Running a driver directly in its archive directory can fail or write to that directory.
 
