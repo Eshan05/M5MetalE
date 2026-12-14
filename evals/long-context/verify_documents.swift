@@ -45,3 +45,33 @@ precondition(DocumentEvidence.scopeVersions(releases, for: "Version 1.30?").isEm
 precondition(DocumentEvidence.scopeVersions(releases, for: "Compare version 1.3 and version 11.3") == releases)
 precondition(DocumentEvidence.scopeVersions(releases, for: "Which method is current?") == releases)
 print("Version-specific entries, continuations, missing versions and comparisons passed")
+
+let lockers = """
+Cedar uses locker 17. Birch uses locker 27. Locker 27 owner: Elif.
+Bay 17 owner: Adil. Locker 17 capacity: Small. Locker 17 owner: Inez.
+"""
+let owner = "Who owns Cedar's locker? Return only the exact value."
+let field = DocumentLookup.resolve(lockers, question: owner)!
+precondition(field.value == "Inez" && field.passages == ["Cedar uses locker 17", "Locker 17 owner: Inez"])
+for extra in ["Cedar uses locker 27.", "Locker 17 owner: Eve."] {
+    precondition(DocumentLookup.resolve(lockers + "\n" + extra, question: owner)?.passages == [])
+}
+for unassigned in ["Cedar has no locker.", "Cedar never uses locker 27.", "Cedar formerly used locker 27."] {
+    let unrelated = unassigned + " Birch uses locker 27. Locker 27 owner: Elif."
+    precondition(DocumentLookup.resolve(unrelated, question: owner)?.passages == [])
+}
+for missing in ["Locker 17 previous owner: Inez.", "Locker 17 capacity: Large.", "Bay 17 owner: Adil."] {
+    let records = "Cedar uses locker 17.\n" + missing
+    let current = "Who is the current owner of Cedar's locker? Give only the name."
+    precondition(DocumentLookup.resolve(records, question: current)?.passages == [])
+}
+let gate = "What is the gate for Lima at 19:30? Return only the code."
+let entries = "Lima 19:00 used gate: A01. Lima 19:30 used gate: P03."
+precondition(DocumentLookup.resolve(entries, question: gate)?.value == "P03")
+let prose = "Compare Cedar and Birch and describe the locker policy."
+precondition(DocumentLookup.resolve(lockers, question: prose) == nil)
+let wrong = DocumentAnswerer.checked(field.passages, fieldValue: field.value) { _ in "Cedar" }
+let corrected = DocumentAnswerer.checked(field.passages, fieldValue: field.value) { retry in retry ? "Inez" : "Cedar" }
+precondition(wrong.attempts == 2 && wrong.text == "UNKNOWN")
+precondition(corrected.attempts == 2 && corrected.text == "Inez")
+print("Linked fields, conflicts, time qualifiers and cross-field retries passed")

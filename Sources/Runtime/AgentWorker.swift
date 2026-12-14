@@ -45,8 +45,12 @@ func runAgentWorker() throws {
     let suppressed: [UInt32] = [124899, 125012, 125015, 125032]
     let stops: Set<Int> = [124900, 125014, 124895]
     let capacity = LFM3Session.supportedContext
-    var cached: LFM3Session?
-    var prefix = [Int]()
+    let mib = flags.first { $0.hasPrefix("--prefix-cache-mib=") }.map {
+        Int($0.dropFirst("--prefix-cache-mib=".count)) ?? -1
+    } ?? 64
+    guard (0...4096).contains(mib) else { throw ContinuousBatch.Failure.invalidRequest }
+    let cache = try LFM3PrefixCache(model: model, budget: mib * 1024 * 1024)
+    let chunk = LFM3Session.prefillBatchSize
     func send(_ message: String) throws {
         try FileHandle.standardOutput.write(contentsOf: Data((message + "\n").utf8))
     }
@@ -57,33 +61,32 @@ func runAgentWorker() throws {
         return true
     }
     try send("ready")
-    while let line = readLine() {
-        if line.isEmpty { continue }
+    func runTurn(_ line: String) throws {
         let turn = try JSONDecoder().decode(Turn.self, from: Data(line.utf8))
         var ids = [124894]
+        // Only template controls can delimit the system/tool block. Capture
+        // its last complete chunk without changing the prefill partition.
+        let hasSystem = turn.pieces.count >= 2 && {
+            if case .control(124899) = turn.pieces[0], case .text("system\n") = turn.pieces[1] { return true }
+            return false
+        }()
+        var sharedEnd: Int?
         for piece in turn.pieces {
             switch piece {
-            case .control(let id): ids.append(id)
+            case .control(let id):
+                ids.append(id)
+                if hasSystem, sharedEnd == nil, id == 124900 { sharedEnd = ids.count / chunk * chunk }
             case .text(let text): ids += tokenizer.encode(text)
             }
             if ids.count >= capacity { break }
         }
         guard ids.count < capacity, turn.limit > 0 else {
             try send("error context")
-            continue
+            return
         }
         let limit = min(turn.limit, capacity - ids.count)
-        // Full-prefix match only. RoPE, convolution and sliding state cannot
-        // be rewound just by changing the session length.
-        if ids.count <= prefix.count || !ids.starts(with: prefix) {
-            cached = nil
-            prefix = []
-        }
-        if cached == nil {
-            cached = try LFM3Session(engine: model, maxContext: capacity, fullAttentionCache: .int8)
-        }
-        guard let session = cached, session.length == prefix.count else { throw ContinuousBatch.Failure.invalidRequest }
-        try send("start \(ids.count) \(prefix.count)")
+        let session = cache.begin(ids, limit: limit)
+        try send("start \(ids.count) \(session.length)")
         var generated = 0
         var reason = "length"
         func emit(_ id: Int) throws {
@@ -99,10 +102,13 @@ func runAgentWorker() throws {
         }
         while generated < limit {
             if cancelled() { reason = "cancelled"; break }
-            let end = min(session.length + 512, ids.count)
+            let end = min(session.length + chunk, ids.count)
             let result = try model.forward(tokenIDs: Array(ids[session.length..<end]), session: session,
                                            argmaxOnly: true, suppressing: suppressed)
-            if end < ids.count { continue }
+            if end < ids.count {
+                if end == sharedEnd { cache.checkpoint(ids) }
+                continue
+            }
             let id = Int(result[0])
             try emit(id)
             if reason == "stop" { break }
@@ -120,12 +126,10 @@ func runAgentWorker() throws {
             }
         }
         if stats { try send("peak " + peakFootprintMB()) }
-        if reason == "cancelled" {
-            prefix = []
-            cached = nil
-        } else {
-            prefix = Array(ids.prefix(session.length))
-        }
+        cache.finish(ids, cancelled: reason == "cancelled")
         try send("done \(reason) \(generated)")
+    }
+    while let line = readLine() {
+        if !line.isEmpty { try autoreleasepool { try runTurn(line) } }
     }
 }

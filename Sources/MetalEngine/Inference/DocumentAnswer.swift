@@ -24,20 +24,31 @@ public final class DocumentAnswerer {
             throw Failure.invalidRequest
         }
         let single = DocumentEvidence.requestsOneSymbol(question)
-        let passages = DocumentEvidence.select(document, for: question)
+        let field = DocumentLookup.resolve(document, question: question)
+        let passages = field?.passages ?? DocumentEvidence.select(document, for: question)
         let evidence = single ? DocumentEvidence.scopeVersions(passages, for: question) : passages
-        return try Self.checked(evidence, single: single) { retry in
-            let instruction = "Use only the quoted source. Copy names, tags and identifiers verbatim. "
-                + "Never infer missing details. If the source does not answer the question for the exact subject, "
-                + "say UNKNOWN. Give just the requested value for a lookup. For a detailed answer, "
-                + "lead with the key facts, then explain briefly in plain text."
+        return try Self.checked(evidence, single: single, fieldValue: field?.value) { retry in
             let source = evidence.joined(separator: "\n---\n")
-            let correction = !retry ? "" : single
-                ? "\nOutput exactly one identifier from the source, with no label, spaces or explanation. If absent output UNKNOWN."
-                : "\nRecheck every name against the source. Use literal spellings only. Omit speculation."
-            let user = "Excerpts:\n" + source + "\n\nQuestion:\n" + question + correction
-            var ids = [124894,124899] + tokenizer.encode("system\n" + instruction)
-            ids += [124900,207,124899,5922,207] + tokenizer.encode(user)
+            var ids: [Int]
+            if field != nil {
+                // Quoted records stay intact. Verify the answer against the matched
+                // field below, even if the model copies a different literal.
+                let user = retry
+                    ? "Question: \(question)\nCopy the exact value from the matching record. Keep the original spelling and script. Output only the value.\n\n\(source)"
+                    : "Answer the question using the record below. Output only the exact value, preserving spelling and script.\n\n\(question)\n\n\(source)"
+                ids = [124894,124899,5922,207] + tokenizer.encode(user)
+            } else {
+                let instruction = "Use only the quoted source. Copy names, tags and identifiers verbatim. "
+                    + "Never infer missing details. If the source does not answer the question for the exact subject, "
+                    + "say UNKNOWN. Give just the requested value for a lookup. For a detailed answer, "
+                    + "lead with the key facts, then explain briefly in plain text."
+                let correction = !retry ? "" : single
+                    ? "\nOutput exactly one identifier from the source, with no label, spaces or explanation. If absent output UNKNOWN."
+                    : "\nRecheck every name against the source. Use literal spellings only. Omit speculation."
+                let user = "Excerpts:\n" + source + "\n\nQuestion:\n" + question + correction
+                ids = [124894,124899] + tokenizer.encode("system\n" + instruction)
+                ids += [124900,207,124899,5922,207] + tokenizer.encode(user)
+            }
             ids += [124900,207,124899,63514,207,124901,124902]
             let session = try LFM3Session(engine: model, maxContext: ids.count + limit, fullAttentionCache: .int8)
             var generated = [Int]()
@@ -53,7 +64,8 @@ public final class DocumentAnswerer {
     }
 
     // Do not stream unverified text or feed rejected identifiers back into the retry.
-    static func checked(_ evidence: [String], single: Bool = false, generate: (Bool) throws -> String) rethrows -> Answer {
+    static func checked(_ evidence: [String], single: Bool = false, fieldValue: String? = nil,
+                        generate: (Bool) throws -> String) rethrows -> Answer {
         guard !evidence.isEmpty else { return Answer(text: "UNKNOWN", evidence: [], attempts: 0) }
         let source = evidence.joined(separator: "\n")
         for attempt in 1...2 {
@@ -65,6 +77,7 @@ public final class DocumentAnswerer {
             } else {
                 text = draft
             }
+            if let fieldValue, text != "UNKNOWN", text != fieldValue { continue }
             if !text.isEmpty && DocumentEvidence.supportsIdentifiers(in: text, source: source) {
                 return Answer(text: text, evidence: evidence, attempts: attempt)
             }

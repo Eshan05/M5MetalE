@@ -75,6 +75,8 @@ memory and timing measurements.
 
 ## Optional document QA
 
+For an explicit single-value question about one named subject, the answerer can select a labeled field or follow a typed reference such as a numbered locker. It checks the literal against the selected field. An unsupported answer gets one retry. Conflicts and missing matches in recognized records return UNKNOWN. This is a narrow English lookup rule. Ordinary passage ranking still handles prose, comparisons and unrecognized formats. See the [field selection checks](../m5-air/attention/README.md#answer-checks).
+
 From the package root, run the following checks against a fresh output directory.
 The existing reference environment provides Hugging Face tokenizers. The original
 long-context runner and scorer stay unchanged.

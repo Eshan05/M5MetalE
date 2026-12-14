@@ -1,0 +1,102 @@
+{
+  "family": "linked-document-checks",
+  "mode": "documents",
+  "cases": [
+    {
+      "request": {
+        "document": "Maple previous pickup code: R92. Myrtle current pickup code: H71.",
+        "question": "What is the current pickup code for Maple? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "UNKNOWN"
+    },
+    {
+      "request": {
+        "document": "Maple previous pickup code: R92. Myrtle current pickup code: H71. Maple current pickup code: 0027.",
+        "question": "What is the current pickup code for Maple? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "0027"
+    },
+    {
+      "request": {
+        "document": "Maple previous pickup code: R92. Myrtle current pickup code: H71. Maple current pickup code: K19. Maple current pickup code: K91.",
+        "question": "What is the current pickup code for Maple? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "UNKNOWN"
+    },
+    {
+      "request": {
+        "document": "Velvet uses station 8. Walnut uses station 9. Station 9 owner: Leon. Dock 8 owner: Hugo.",
+        "question": "Who owns Velvet's station? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "UNKNOWN"
+    },
+    {
+      "request": {
+        "document": "Velvet uses station 8. Walnut uses station 9. Station 9 owner: Leon. Dock 8 owner: Hugo. Station 8 owner: Ida.",
+        "question": "Who owns Velvet's station? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "Ida"
+    },
+    {
+      "request": {
+        "document": "Velvet uses station 8. Walnut uses station 9. Station 9 owner: Leon. Dock 8 owner: Hugo. Station 8 owner: Ida. Velvet uses station 9.",
+        "question": "Who owns Velvet's station? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "UNKNOWN"
+    },
+    {
+      "request": {
+        "document": "Lima 20:19 gate: N3. Lima 19:20 gate: South.",
+        "question": "What is the gate for Lima at 19:20? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "South"
+    },
+    {
+      "request": {
+        "document": "Lima 20:19 gate: N3. Lima 19:20 gate: South.",
+        "question": "What is the gate for Lima at 19:21? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "UNKNOWN"
+    },
+    {
+      "request": {
+        "document": "Nova v2 project title: São João. Nova v1 project title: Mercury.",
+        "question": "What is Nova's v2 project title? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "São João"
+    },
+    {
+      "request": {
+        "document": "Arbor v3 display name: 銀座. Arbor v2 display name: Osaka.",
+        "question": "What is Arbor's v3 display name? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "銀座"
+    },
+    {
+      "request": {
+        "document": "Helix release key: iOS-45. Helium release key: ios-54.",
+        "question": "What is the release key for Helix? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "iOS-45"
+    },
+    {
+      "request": {
+        "document": "Aster's current cabin: East. Aspen's current cabin: West.",
+        "question": "What is Aspen's current cabin? Return only the exact value, or UNKNOWN if absent.",
+        "limit": 48
+      },
+      "expected": "West"
+    }
+  ]
+}
