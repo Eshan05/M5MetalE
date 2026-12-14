@@ -732,21 +732,15 @@ kernel void attention_split_sliding(device const float4 *q [[buffer(0)]],
 
 // Rescale the unnormalized partial numerators and denominators to the same
 // maximum. This gives the same softmax over the union of all cache slices.
-kernel void attention_split_reduce(device const float4 *partial [[buffer(0)]],
-                                   device const float2 *stats [[buffer(1)]],
-                                   device const float *gate [[buffer(2)]],
-                                   device float4 *out [[buffer(3)]],
-                                   constant uint &heads [[buffer(4)]],
-                                   constant uint &tiles [[buffer(5)]],
-                                   uint head [[threadgroup_position_in_grid]],
-                                   uint lane [[thread_index_in_simdgroup]]) {
+inline void reduce_tiles(device const float4 *partial, device const float2 *stats,
+                         device const float *gate, device float4 *out, uint heads,
+                         uint tiles, uint head, uint lane, threadgroup float *weights) {
     float maximum = -INFINITY;
     for (uint i = lane; i < tiles; i += 32) maximum = max(maximum, stats[i * heads + head].x);
     maximum = simd_max(maximum);
 
     // Distribute the exponential evaluations across the lanes. Each lane owns
     // four output dimensions and needs the weight of every tile.
-    threadgroup float weights[256];
     float denominator = 0.0f;
     for (uint i = lane; i < tiles; i += 32) {
         const float2 stat = stats[i * heads + head];
@@ -763,6 +757,18 @@ kernel void attention_split_reduce(device const float4 *partial [[buffer(0)]],
     }
     const float sigmoid = 1.0f / (1.0f + exp(-gate[head]));
     out[head * 32 + lane] = value * (sigmoid / denominator);
+}
+
+kernel void attention_split_reduce(device const float4 *partial [[buffer(0)]],
+                                   device const float2 *stats [[buffer(1)]],
+                                   device const float *gate [[buffer(2)]],
+                                   device float4 *out [[buffer(3)]],
+                                   constant uint &heads [[buffer(4)]],
+                                   constant uint &tiles [[buffer(5)]],
+                                   uint head [[threadgroup_position_in_grid]],
+                                   uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float weights[256];
+    reduce_tiles(partial, stats, gate, out, heads, tiles, head, lane, weights);
 }
 
 // Fused short conv with a rolling history: reads the (kernelLen-1) previous
@@ -992,4 +998,26 @@ kernel void copy_sliding_cache_rows(device const float *source [[buffer(0)]],
                                     uint i [[thread_position_in_grid]]) {
     const uint row = (start + i / width) & cacheMask;
     cache[row * width + i % width] = source[i];
+}
+
+// Concatenate the original history and each proposed gated input. The
+// accepted suffix can be committed after checking all proposed tokens.
+kernel void conv_verify(device const float *p [[buffer(0)]],
+                        device const float *history [[buffer(1)]],
+                        device const float *w [[buffer(2)]],
+                        device float *out [[buffer(3)]],
+                        device float *trail [[buffer(4)]],
+                        constant uint &n [[buffer(5)]],
+                        constant uint &h [[buffer(6)]],
+                        constant uint &k [[buffer(7)]],
+                        uint c [[thread_position_in_grid]]) {
+    for (uint i=0; i<k-1; ++i) trail[i*h+c] = history[i*h+c];
+    for (uint t=0; t<n; ++t) {
+        uint base = t*3*h+c;
+        trail[(k-1+t)*h+c] = p[base]*p[base+2*h];
+        float acc = 0;
+        for (uint j=0; j<k; ++j)
+            acc += w[c*k+k-1-j] * trail[(k-1+t-j)*h+c];
+        out[t*h+c] = acc*p[base+h];
+    }
 }

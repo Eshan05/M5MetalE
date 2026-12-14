@@ -1,0 +1,27 @@
+--- a/Shaders/lfm3_prefill.metal
++++ b/Shaders/lfm3_prefill.metal
+@@ -70 +70 @@
+-        if (base + B <= front && (Banded || window == 0 || limit - base <= window)) {
++        if (base + B <= front && (window == 0 || limit - base <= window)) {
+@@ -81 +81 @@
+-                    && (Banded || window == 0 || queryPosition - keyPosition < window);
++                    && (window == 0 || queryPosition - keyPosition < window);
+@@ -91,7 +91,4 @@
+-        constexpr uint width = B / 4;
+-        float maxima[width];
+-        for (uint i = 0; i < width; ++i) maxima[i] = maximum;
+-        for (uint key = part; key < B; key += 2 * width)
+-            for (uint i = 0; i < width; ++i)
+-                maxima[i] = max(maxima[i], scoreRows[key + 2 * i][row]);
+-        for (uint i = 0; i < width; ++i) next = max(next, maxima[i]);
++        float maxima[B / 4];
++        for (uint i = 0; i < B / 4; ++i)
++            maxima[i] = max(scoreRows[part + 2*i][row], scoreRows[part + 2*i + B/2][row]);
++        for (uint i = 0; i < B / 4; ++i) next = max(next, maxima[i]);
+@@ -99,2 +96 @@
+-        // Full causal attention always includes position zero in its running state.
+-        const bool hasValue = Banded || next != -INFINITY;
++        const bool hasValue = next != -INFINITY;
+@@ -123 +119 @@
+-        if (lane < M) state[stateIndex] = float2(maximum, denominator);
++        if (lane < M) state[stateIndex] = float2(maximum,denominator);

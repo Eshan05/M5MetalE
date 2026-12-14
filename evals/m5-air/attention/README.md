@@ -56,19 +56,152 @@ python3 -B evals/long-context/run.py score evals/m5-air/attention/precision.json
 
 ## Multimodal prefill parity
 
-[CheckPrefill.swift](CheckPrefill.swift) compares the current GPU kernels against the versions immediately before the prefill changes. Run it on an M5 with Metal 4 support. It needs no checkpoint. The reference patch is applied only in a temporary directory.
+[CheckPrefill.swift](CheckPrefill.swift) compares the current GPU kernels against the versions immediately before the prefill changes. Run it on an M5 with Metal 4 support. It needs no checkpoint. The reference patches are applied only in a temporary directory.
 
 ```sh
 out=$(mktemp -d "$HOME/Dump/Scratch/check-prefill.XXXXXXXX")
 cp -R Sources/MetalEngine "$out/reference"
-patchfile="$PWD/evals/m5-air/historical/prefill.patch"
-(cd "$out/reference" && git apply --unidiff-zero "$patchfile")
+patches="$PWD/evals/m5-air/historical"
+(cd "$out/reference" && git apply --unidiff-zero "$patches/prefill-swiglu.patch" &&
+  git apply --unidiff-zero "$patches/banded-prefill.patch" &&
+  git apply --unidiff-zero "$patches/long-prefill.patch" &&
+  git apply --unidiff-zero "$patches/prefill-schedule.patch" &&
+  git apply --unidiff-zero "$patches/prefill.patch")
 swiftc -O evals/m5-air/attention/CheckPrefill.swift -o "$out/check"
 "$out/check" "$out/reference" Sources/MetalEngine
 ```
 
 - **Vision attention** visits neighboring query tiles for the same head and masks only a partial key tile. The test covers 1 through 8,160 patches with nonzero padding to detect leakage.
 - **Causal convolution** divides each channel into strips. Only the first strip uses the old history, and it is the only writer of new history. The check carries that state across thirteen successive chunks at two kernel lengths and compares both outputs and history after each dispatch.
-- **NVFP4 projections** use a deeper K block for four SIMD groups when the width divides evenly. Three groups can share weights on other complete tile sets. The check covers both group changes at the FFN widths and the narrower key/value projection.
+- **NVFP4 projections** use 16 output columns for 32 or 64 padded rows on M5. Larger shapes share unpacked weight blocks across SIMD groups. At 352, 416 and 480 rows the last threadgroup has one idle SIMD group. It still unpacks weights and reaches both barriers, skipping only the matrix operation and store. This keeps the same 32-row padding. Full 512-row chunks and larger multiples of 256 retain four groups of 64 rows. The check compares every FP32 output against a single-group reference at both FFN widths and the narrower key/value width, for every 32-row bucket through 512 and three larger media cases.
 
 The check requires identical output bytes for these synthetic inputs. End-to-end checks still need the real checkpoint, processor and prompts.
+
+### Replay the M5 text schedule
+
+[Paired measurements](prefill.csv) use LFM3 Omni, the NVFP4 output head and two warm release workers with no reused prompt prefix. Each case has two excluded warmups. The [driver](prefill.py) rotates cases, alternates which worker runs first (0 is the previous schedule), and checks emitted bytes, control IDs and termination before recording times. First output starts at the request write and ends on the first bytes or control event. Wall time includes the worker's final response.
+
+The 16 prompt lengths exercise all 32-row buckets in a 512-token chunk. The four-token limit deliberately truncates these replies. Median first output at 342 tokens went from 162.9 to 127.4 ms over six pairs. At 502 tokens the full-chunk path stayed within 0.1%. In a separate series of 15 log prompts, median first output at 321 tokens went from 162.1 to 127.4 ms over four pairs. Both builds reported the correct last reading on 12 of 15 logs. They missed the same three at 376, 486 and 684 input tokens. These are prefill results. The single-token decode kernels are unchanged.
+
+Run from the checkout root with the local `lfm3-omni:latest` checkpoint. The schedule patch changes projection scheduling alone. The patches in the parity check above recover the older reference for byte comparisons.
+
+```sh
+out=$(mktemp -d "$HOME/Dump/Scratch/prefill-pairs.XXXXXXXX")
+patches="$PWD/evals/m5-air/historical"
+for arm in ref after; do
+  mkdir "$out/$arm"
+  cp -R Package.swift Sources "$out/$arm/"
+  (cd "$out/$arm/Sources/MetalEngine" && git apply --unidiff-zero "$patches/prefill-swiglu.patch")
+done
+(cd "$out/ref/Sources/MetalEngine" && git apply --unidiff-zero "$patches/prefill-schedule.patch")
+for arm in ref after; do
+  swift build --package-path "$out/$arm" -c release -j 3 -Xswiftc -enable-testing --product lfm3-check
+done
+python3 -B evals/m5-air/attention/prefill.py "$out/ref/.build/release/lfm3-check" \
+  "$out/after/.build/release/lfm3-check" > "$out/pairs.csv"
+```
+
+## Long-context prefill
+
+### Banded prefill on M5
+
+[Paired timings and output hashes](banded-prefill.csv) · [Parity checks](banded-parity.txt) · [Replay instructions](#replay-the-full-comparison)
+
+For INT8 full attention above 4,096 positions, the worker expands at most 4,096 keys and values per head at a time. Each pass continues the same FP32 running maximum, normalization sum and unnormalized output. The final pass applies the gate. All history remains visible. The 64-key tile order, probability precision, stored KV representation and sliding window stay intact.
+
+At 32,768 positions with four KV heads, the two FP16 staging buffers shrink from 64 to 8 MiB. A 512-token chunk uses 64 KiB of additional state and reuses the output buffer for the running numerator. These are allocation sizes. The measured process peak also includes model weights, the working cache and the allocator.
+
+| Six fresh sessions per arm, median | Previous grouped path | Banded path |
+|---|---:|---:|
+| Prompt processing | 16.697 s | 15.968 s |
+| Time to first ID | 16.708 s | 15.979 s |
+| Peak physical footprint | 1,763 MB | 1,689 MB |
+| Decode | 92.8 tok/s | 93.5 tok/s |
+
+The [driver](LongPrefill.swift) ran three 32,640-token prompts twice with reversed order on the M5 Air, on AC with Low Power Mode off. Each session included the same 1,024-token warmup. The NVFP4 output head, INT8 full cache and FP32 sliding cache were identical. All twelve replies in this comparison matched the archived 128-token digests. The median within-pair reductions were 3.42% for prompt processing and 4.22% for peak memory. Memory fell in all six pairs. Prompt time fell in five, with the first incident handoff 1.93% slower. Thermal state moved from nominal to fair. Decode uses the same kernels and showed no consistent gain.
+
+The [first implementation](banded-first.csv) also reduced memory but its median paired prompt time rose 1.41%. The revised shader specializes the causal mask for full history and computes independent maxima before the ordered softmax sum. To replay the first candidate on the same Swift code, apply [initial-band.patch](initial-band.patch) to a temporary copy of the revised MetalEngine source using `git apply --unidiff-zero` before building.
+
+[CheckPrefill.swift](CheckPrefill.swift) checks 300 causal and sliding cases, including 88 byte comparisons of segmented attention against a single pass. Cases include a one-token spill into a new band, partially occupied query groups and a guard region after the valid outputs.
+
+**Alternating chunks.** [Two independent workers](ChunkPairs.swift) loaded one model each and took turns after every 512 input tokens, reversing order at each step. Both processed all three prompts with a partial last chunk, one warmup per worker and a fresh session for each prompt. The [192 paired measurements](banded-chunks.csv) required identical session lengths and byte-identical FP32 logits for the last row of every chunk. The full vocabulary was read each time, with hashing and interprocess communication outside the timers. This diagnostic has extra prediction calls and two resident models. Use the fresh sessions above for latency and peak memory.
+
+Total timed work fell from 54.285 to 54.102 seconds (0.34%). The first 4,096 tokens ran 0.50% faster, the next 12,288 ran 1.27% slower, and the remainder ran 1.19% faster. The repeatable benefit is lower memory. The speed improvement depends on workload and run order.
+
+### Earlier grouped prefill
+
+On the M5 Air, all six [paired runs](long-prefill.csv) finished prefill sooner with four query heads per threadgroup. Median time fell from 17.02 to 15.79 seconds. The paired reductions ranged from 2.6% to 9.4%, with a median of 7.2%. All 12 replies matched the archived 128-ID digests. The largest process footprint was 1,767 MB before and 1,767 MB after.
+
+| 32,640-token input | First pair, seconds | Reverse pair, seconds |
+|---|---:|---:|
+| Incident handoff | 16.09 → 14.71 | 17.18 → 16.11 |
+| Code review | 16.56 → 15.01 | 18.61 → 17.94 |
+| Fiction analysis | 16.86 → 15.47 | 19.55 → 19.04 |
+
+Both columns show previous → grouped. The second round reversed execution order within each pair. The Mac ran on battery with Low Power Mode off. Reported thermal state went from nominal to fair. Warm runs slowed in both builds. These three repeated prompts give limited evidence for other workloads.
+
+The [driver](LongPrefill.swift) starts a fresh process per measurement and excludes model loading, an initial 1,024-token warmup and session allocation. It times the first 32,639 IDs with no prefix reuse, then supplies the last input ID to prepared decode. First ID includes both steps. Decode rate covers the next 127 intervals. Peak is the process lifetime high-water mark in decimal MB. Both builds use the default projection layout, NVFP4 head, INT8 full cache and FP32 sliding cache. The change applies only to prefill. Median decode was 92.1 versus 90.9 tokens/s.
+
+Four SIMD groups now visit the same key and value tiles for four adjacent query heads. Each group keeps the running row maximum and denominator in registers. Only fully visible tiles skip per-element mask checks. The two-lane summation order and FP16 probability conversion stay fixed. [CheckPrefill.swift](CheckPrefill.swift) compares 300 causal and sliding configurations byte-for-byte, including a six-head layout with a partial group. Five additional cases compare every output to an independent calculation with uniform attention, a known gate and linearly increasing values.
+
+### Earlier grouped prefill answer checks
+
+The [results](long-answers.csv) record one digest per identical pair of greedy outputs. The replay requires matching token IDs and session length before scoring. The [seven regressions](../../long-context/README.md) use the original split between the document and follow-up question. Both builds passed three. The code review named the wrong package, the superseded decision returned the wrong gate, the missing-evidence reply invented a key, and the format test returned Python instead of the requested JSON. The longer responses are checked for required facts only.
+
+The [40 development controls](long_prefill.py) move a record to the beginning, middle or end, change its value or omit it. They cover routing tags, API names, desk-to-owner lookups and Unicode room names. Eight prefix lengths span 511 to 8,193 IDs. Each comparison uses the same question, and only the scorer sees the expected answer. The cases are related and recorded as seen. Each short response must match the expected value exactly after trimming outer whitespace.
+
+| Development control | Full context, both builds | Original document mode | With field selection |
+|---|---:|---:|---:|
+| Early | 6/8 | 4/8 | 8/8 |
+| Middle | 8/8 | 6/8 | 8/8 |
+| Late | 6/8 | 6/8 | 8/8 |
+| Changed value | 6/8 | 4/8 | 8/8 |
+| Missing value | 0/8 | 1/8 | 8/8 |
+
+Document mode uses retrieved passages, separate instructions and a BF16 output head. Full-context generation uses the NVFP4 head. Only compare the two document columns to evaluate the retrieval changes. The original answerer missed the linked owner in all eight answerable desk cases and sometimes accepted a different subject’s value.
+
+[Per-case results](document-lookup.csv) compare the executable saved before field selection with the revised release build. Both received the same document requests. The revised path found the answer in all 32 answerable controls and returned UNKNOWN without generation on all eight omissions. The [additional linked-record suite](../../regression/linked-documents.json) went from 7/12 to 12/12 and the [original versioned lookups](../../regression/documents.json) stayed at 8/8. The [archive replay](../../long-context/README.md#optional-document-qa) passed its 22 scoring checks in both builds. These cases are known development and regression inputs. They do not measure general hallucination rates or change the full-context scores.
+
+To replay only the 40 controls, run the following in a fresh output directory. The scorer exits nonzero on a mismatch. To reconstruct the old answerer, apply [the reverse patch](../historical/document-lookup.patch) with `git apply --unidiff-zero` from a temporary copy of `Sources/MetalEngine` outside the checkout before building that copy.
+
+```sh
+out=$(mktemp -d "$HOME/Dump/Scratch/document-controls.XXXXXXXX")
+swift build -c release -j 3 --product lfm3-check
+.venv-ref/bin/python -B evals/m5-air/attention/long_prefill.py "$out" documents
+python3 -B evals/check.py development "$out/documents.json" "$out/doc-check"
+```
+
+### Replay the full comparison
+
+Use the installed LFM3 Omni checkpoint and the Python environment from [the evaluation setup](../../requirements-macos.txt). Run the following from the checkout root. Both temporary copies undo [feed-forward fusion](../ffn/README.md). Only the reference undoes banded attention for the comparison against grouped attention. To reproduce the earlier grouped comparison, reverse banded attention in both copies and apply `long-prefill.patch` only to the reference. Each executable reads its own adjacent shader bundle. The document scorer returns 1 when answers fail. Confirm that it wrote a score file before summarizing.
+
+```sh
+out=$(mktemp -d "$HOME/Dump/Scratch/long-prefill.XXXXXXXX")
+mkdir "$out/ref" "$out/after"
+patches="$PWD/evals/m5-air/historical"
+for arm in ref after; do
+  cp -R Package.swift Sources "$out/$arm/"
+  (cd "$out/$arm/Sources/MetalEngine" && git apply --unidiff-zero "$patches/prefill-swiglu.patch")
+done
+(cd "$out/ref/Sources/MetalEngine" && git apply --unidiff-zero "$patches/banded-prefill.patch")
+a=evals/m5-air/attention
+for arm in ref after; do
+  root="$out/$arm"
+  swift build --package-path "$root" -c release -j 3 --target MetalEngine -Xswiftc -enable-testing
+  b="$root/.build/release"
+  cp -R "$b/MetalEngine_MetalEngine.bundle" "$out/$arm/"
+  swiftc -O -swift-version 6 -I "$b/Modules" "$a/LongPrefill.swift" \
+    "$b"/MetalEngine.build/*.swift.o -framework ImageIO -framework CoreGraphics -o "$out/$arm/measure"
+  swiftc -O -swift-version 6 -I "$b/Modules" "$a/ChunkPairs.swift" \
+    "$b"/MetalEngine.build/*.swift.o -framework ImageIO -framework CoreGraphics -o "$out/$arm/chunks"
+  swiftc -O -swift-version 6 -I "$b/Modules" evals/long-context/benchmark.swift \
+    "$b"/MetalEngine.build/*.swift.o -framework ImageIO -framework CoreGraphics -o "$out/$arm/quality"
+done
+.venv-ref/bin/python -B "$a/long_prefill.py" "$out" speed
+.venv-ref/bin/python -B "$a/long_prefill.py" "$out" chunks
+.venv-ref/bin/python -B "$a/long_prefill.py" "$out" quality
+swift build -c release -j 3 --product lfm3-check
+.venv-ref/bin/python -B "$a/long_prefill.py" "$out" documents
+python3 -B evals/check.py development "$out/documents.json" "$out/doc-check" || test -f "$out/doc-check/score.json"
+.venv-ref/bin/python -B "$a/long_prefill.py" "$out" summary
+```

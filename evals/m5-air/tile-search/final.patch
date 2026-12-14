@@ -1,0 +1,82 @@
+--- a/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
++++ b/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
+@@ -1351 +1351 @@
+-        case standard, compact, wide, deep, deep32
++        case standard, compact, wide, deep, deep32, buffered32
+@@ -1358 +1358 @@
+-            case .deep, .deep32: return 256
++            case .deep, .deep32, .buffered32: return 256
+@@ -1386,0 +1387,19 @@
++    }
++    inline void unpack_tile(device const uint *w, device const uchar *scales, float g,
++                            threadgroup bfloat (*wTile)[BLOCK_K], int K, int k0,
++                            uint tn, uint tid, uint tgsize) {
++        constexpr int s = TILE_COLUMNS, bk = BLOCK_K;
++        constexpr uint blocksPerRow = bk / 16;
++        for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
++            uint r = block / blocksPerRow;
++            uint offset = (block % blocksPerRow) * 16;
++            uint row = tn * s + r;
++            uint kk = uint(k0) + offset;
++            float sc = e4m3_to_float(scales[row * (K / 16) + kk / 16]) * g;
++            uint first = w[row * (K / 8) + kk / 8];
++            uint second = w[row * (K / 8) + kk / 8 + 1];
++            for (uint j = 0; j < 8; ++j) {
++                wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
++                wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
++            }
++        }
+@@ -1399,0 +1419,4 @@
++    #ifdef DOUBLE_BUFFER
++        unpack_tile(w, scales, g, wTile, K, 0, tn, tid, tgsize);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    #endif
+@@ -1401,14 +1424,11 @@
+-            constexpr uint blocksPerRow = bk / 16;
+-            for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
+-                uint r = block / blocksPerRow;
+-                uint offset = (block % blocksPerRow) * 16;
+-                uint row = tn * s + r;
+-                uint kk = uint(k0) + offset;
+-                float sc = e4m3_to_float(scales[row * (K / 16) + kk / 16]) * g;
+-                uint first = w[row * (K / 8) + kk / 8];
+-                uint second = w[row * (K / 8) + kk / 8 + 1];
+-                for (uint j = 0; j < 8; ++j) {
+-                    wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
+-                    wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
+-                }
+-            }
++            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
++        #ifdef DOUBLE_BUFFER
++            // Read the current tile while preparing the other slot. One barrier
++            // publishes the next tile and waits for all readers of the old one.
++            const uint slot = (k0 / bk) & 1;
++            auto curr = tensor(&wTile[slot * s][0], dextents<int, 2>{bk, s}, array<int, 2>{1, bk});
++            if (active) op.run(a, curr, acc);
++            if (k0 + bk < K)
++                unpack_tile(w, scales, g, wTile + (1 - slot) * s, K, k0 + bk, tn, tid, tgsize);
++        #else
++            unpack_tile(w, scales, g, wTile, K, k0, tn, tid, tgsize);
+@@ -1416 +1435,0 @@
+-            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
+@@ -1417,0 +1437 @@
++        #endif
+@@ -1455,0 +1476,3 @@
++    #ifdef DOUBLE_BUFFER
++        threadgroup bfloat wTile[2 * s][bk];
++    #else
+@@ -1456,0 +1480 @@
++    #endif
+@@ -1488,0 +1513 @@
++            + (tile == .buffered32 ? "#define DOUBLE_BUFFER\n" : "")
+@@ -1521,0 +1547 @@
++        let down = linear.cols == 7680 && linear.rows == 2048 && swigluUp == nil
+@@ -1531 +1557,7 @@
+-            simdGroups = 4
++            simdGroups = mp == 256 && down ? 2 : 4
++        } else if apple10 && down && (320...480).contains(mp) && mp != 384
++                    && ctx.device.maxThreadgroupMemoryLength >= 32 * 1024 {
++            // At these widths the narrow down projection benefits from two
++            // bands of 32-row tiles. Fifteen tiles split evenly into three.
++            tile = .buffered32
++            simdGroups = mp == 480 ? 5 : (mp / 32 + 1) / 2

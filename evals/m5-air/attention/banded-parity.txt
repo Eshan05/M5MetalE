@@ -1,0 +1,5 @@
+Convolution and rolling history matched
+Attention matched including partial tiles
+Causal and sliding attention matched in 300 cases, including 88 band checks
+Causal and sliding attention matched the gated interval means
+NVFP4 projections matched

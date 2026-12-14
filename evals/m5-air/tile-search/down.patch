@@ -1,0 +1,11 @@
+--- a/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
++++ b/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
+@@ -1528,7 +1528,7 @@
+         } else if wide && mp.isMultiple(of: 256) {
+             // Full chunks and larger unchunked media requests share this path.
+             tile = linear.cols.isMultiple(of: 256) ? .deep : .wide
+-            simdGroups = 4
++            simdGroups = mp == 256 && linear.cols == 7680 && linear.rows == 2048 ? 2 : 4
+         } else if apple10 && linear.cols.isMultiple(of: 256) && (96...480).contains(mp) && mp != 128 {
+             tile = wide ? .deep : .deep32
+             // Share unpacked weights across SIMD groups. At 11, 13 or 15

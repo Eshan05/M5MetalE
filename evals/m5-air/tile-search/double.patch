@@ -1,0 +1,76 @@
+--- a/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
++++ b/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
+@@ -1384,6 +1384,25 @@
+         float man = float(bits & 0x7u) / 8.0f;
+         if (exp == 0u) { return sign * man * exp2(-6.0f); }
+         return sign * (1.0f + man) * exp2(float(exp) - 7.0f);
++    }
++    inline void unpack_tile(device const uint *w, device const uchar *scales, float g,
++                            threadgroup bfloat (*wTile)[BLOCK_K], int K, int k0,
++                            uint tn, uint tid, uint tgsize) {
++        constexpr int s = TILE_COLUMNS, bk = BLOCK_K;
++        constexpr uint blocksPerRow = bk / 16;
++        for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
++            uint r = block / blocksPerRow;
++            uint offset = (block % blocksPerRow) * 16;
++            uint row = tn * s + r;
++            uint kk = uint(k0) + offset;
++            float sc = e4m3_to_float(scales[row * (K / 16) + kk / 16]) * g;
++            uint first = w[row * (K / 8) + kk / 8];
++            uint second = w[row * (K / 8) + kk / 8 + 1];
++            for (uint j = 0; j < 8; ++j) {
++                wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
++                wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
++            }
++        }
+     }
+     // The final barrier also protects reuse of wTile by a second projection.
+     inline auto project_tile(device const uint *w, device const uchar *scales, float g,
+@@ -1397,24 +1416,22 @@
+         matmul2d<desc, execution_simdgroup> op;
+         auto acc = op.get_destination_cooperative_tensor<decltype(a0), decltype(b), float>();
+         for (int i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
++        // Publish tile zero before the loop. Each barrier then protects both
++        // publication of the new tile and recycling of the just-consumed one.
++        unpack_tile(w, scales, g, wTile, K, 0, tn, tid, tgsize);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
+         for (int k0 = 0; k0 < K; k0 += bk) {
+-            constexpr uint blocksPerRow = bk / 16;
+-            for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
+-                uint r = block / blocksPerRow;
+-                uint offset = (block % blocksPerRow) * 16;
+-                uint row = tn * s + r;
+-                uint kk = uint(k0) + offset;
+-                float sc = e4m3_to_float(scales[row * (K / 16) + kk / 16]) * g;
+-                uint first = w[row * (K / 8) + kk / 8];
+-                uint second = w[row * (K / 8) + kk / 8 + 1];
+-                for (uint j = 0; j < 8; ++j) {
+-                    wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
+-                    wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
+-                }
+-            }
+-            threadgroup_barrier(mem_flags::mem_threadgroup);
++            const uint slot = (k0 / bk) & 1;
++            auto curr = tensor(&wTile[slot * s][0], dextents<int, 2>{bk, s}, array<int, 2>{1, bk});
+             auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
+-            if (active) op.run(a, b, acc);
++        #if ORDER == 1
++            if (active) op.run(a, curr, acc);
++        #endif
++            if (k0 + bk < K)
++                unpack_tile(w, scales, g, wTile + (1 - slot) * s, K, k0 + bk, tn, tid, tgsize);
++        #if ORDER == 2
++            if (active) op.run(a, curr, acc);
++        #endif
+             threadgroup_barrier(mem_flags::mem_threadgroup);
+         }
+         return acc;
+@@ -1453,7 +1470,7 @@
+         constexpr bool partial = M == 32 && bk == 256;
+         const bool active = !partial || tile < rowTiles;
+         const uint tm = active ? tile : 0;
+-        threadgroup bfloat wTile[s][bk];
++        threadgroup bfloat wTile[2 * s][bk];
+         auto acc = project_tile(w, scales, gscale[0], A, wTile, K, tm, tn, tid, tgsize, active);
+     #ifdef FUSE_SWIGLU
+         auto up = project_tile(w3, scales3, gscale3[0], A, wTile, K, tm, tn, tid, tgsize, active);
