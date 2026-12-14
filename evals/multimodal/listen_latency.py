@@ -93,6 +93,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+", help="release lfm3-check binaries, in initial order")
     parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--apple", type=Path, help="also run the compiled AppleSpeech probe")
     args = parser.parse_args()
     if args.rounds < 1 or len({b.name for b in args.binaries}) != len(args.binaries):
         parser.error("Use positive rounds and distinct binary names.")
@@ -100,14 +101,21 @@ if __name__ == "__main__":
     refs = {c["wave"][:-4]: c["expect"] for c in json.loads((base / "cases/quality.json").read_text())
             if c.get("score") == "wer"}
     refs["fox396"] = "The quick brown fox jumps over the lazy dog."
+    commands = {b.name: [str(b.resolve()), "--listen"] for b in args.binaries}
+    required = set(commands)
+    if args.apple:
+        for mode in ("speech", "dictation"):
+            if mode in commands:
+                parser.error(f"Reserved control name: {mode}")
+            commands[mode] = [str(args.apple.resolve()), mode]
     failed = False
     for i in range(args.rounds):
         for index, (name, ends) in enumerate(ENDS.items()):
-            for binary in (args.binaries if (index + i) % 2 == 0 else reversed(args.binaries)):
+            for engine in (commands if (index + i) % 2 == 0 else reversed(commands)):
                 path = base / "fixtures" / (name+".wav")
-                row = replay([str(binary.resolve()), "--listen"], path)
+                row = replay(commands[engine], path)
                 score(row, refs[name], ends)
-                print(json.dumps(dict(binary=binary.name, trial=i + 1, clip=name, **row)), flush=True)
-                failed |= not row["correct"]
+                print(json.dumps(dict(binary=engine, trial=i + 1, clip=name, **row)), flush=True)
+                failed |= engine in required and not row["correct"]
     if failed:
         raise SystemExit("Final text differed from the annotated reference. See the saved trials.")

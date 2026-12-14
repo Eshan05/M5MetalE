@@ -45,3 +45,16 @@ The [synthetic name results](listen-names.jsonl) cover nine names spoken by two 
 ~~~sh
 python3 -B evals/multimodal/listen_names.py "$work/names" > "$work/names.jsonl"
 ~~~
+
+## Optional Apple controls
+
+On macOS 26 with the en_IN SpeechTranscriber and en_US DictationTranscriber locales already installed, run the same PCM through all three engines. The [Swift helper](AppleSpeech.swift) uses progressive transcription and progressive short dictation. It reads standard input, never requests the microphone and does not install language assets.
+
+~~~sh
+out=$(mktemp -d "$HOME/Dump/Scratch/metal-speech.XXXXXXXX")
+swiftc -swift-version 6 -parse-as-library -O evals/multimodal/AppleSpeech.swift -o "$out/apple"
+python3 -B evals/multimodal/listen_names.py "$out/names" --apple "$out/apple" > "$out/names.jsonl"
+python3 -B evals/multimodal/listen_latency.py .build/release/lfm3-check --apple "$out/apple" --rounds 2 > "$out/latency.jsonl"
+~~~
+
+The [Apple control transcripts](listen-apple-names.jsonl) and [MetalEngine transcripts](listen-names.jsonl) cover the same 18 synthetic readings. MetalEngine matched 18 names, SpeechTranscriber matched 14 and DictationTranscriber matched 11. These scores describe this small development set with different locale settings. For timing, each arm runs in a fresh process with the same 20 ms packets. The order reverses across trials. Missing words have null delays. Check final accuracy before comparing delays. A control transcription error is recorded, while a failed process or a MetalEngine reference mismatch fails the command.
