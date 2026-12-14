@@ -1,0 +1,87 @@
+--- a/Models/LFM3/Audio/AudioFeatures.swift
++++ b/Models/LFM3/Audio/AudioFeatures.swift
+@@ -145 +145 @@ public struct LFM3AudioFrontend {
+-        var channels = 0, rate = 0, bits = 0, format = 0
++        var channels = 1, rate = sampleRate, bits = 16, format = 1
+@@ -152 +151,0 @@ public struct LFM3AudioFrontend {
+-                guard size >= 16, size <= data.count - body else { throw SafetensorsError.badHeader }
+@@ -163,3 +162 @@ public struct LFM3AudioFrontend {
+-        guard let payload, channels > 0, rate > 0,
+-              (format == 1 && [16, 24, 32].contains(bits)) || (format == 3 && bits == 32)
+-        else { throw SafetensorsError.badHeader }
++        guard let payload else { throw SafetensorsError.badHeader }
+@@ -197 +193,0 @@ public struct LFM3AudioFrontend {
+-        guard samples.allSatisfy(\.isFinite) else { throw SafetensorsError.badHeader }
+--- a/Models/LFM3/Text/LFM3GPU.swift
++++ b/Models/LFM3/Text/LFM3GPU.swift
+@@ -273,2 +273,2 @@ public final class LFM3Session {
+-public struct MediaFeatures: Sendable {
+-    public struct Span: Sendable {
++public struct MediaFeatures {
++    public struct Span {
+@@ -2102,18 +2101,0 @@ extension LFM3GPUModel {
+-
+-extension LFM3GPUModel {
+-    /// The scheduler has validated the entire request and owns this session.
+-    /// Intermediate slices only append KV and convolution history. Discard the
+-    /// session on failure, just as for a failed continuous decode step.
+-    func admitSlice(_ ids: [Int], media: MediaFeatures?, session: LFM3Session,
+-                    budget: Int, suppressing: [UInt32]) throws -> Int? {
+-        let start = session.length
+-        let end = min(ids.count, start + budget)
+-        let final = end == ids.count
+-        let range = start..<end
+-        let features = range == ids.indices ? media : media?.slice(range, width: config.hiddenSize)
+-        let result = try forwardChunk(tokenIDs: Array(ids[range]), dump: nil, session: session,
+-                                      argmaxOnly: true, media: features, suppressing: suppressing,
+-                                      finalLogits: final)
+-        return final ? Int(result[0]) : nil
+-    }
+-}
+--- a/Scheduling/ContinuousBatch.swift
++++ b/Scheduling/ContinuousBatch.swift
+@@ -24,7 +23,0 @@ public final class ContinuousBatch {
+-    private struct Admission {
+-        let request: Request
+-        let session: LFM3Session
+-    }
+-    private var prefilling: [Admission] = []
+-    private let adaptiveAdmission: Bool
+-    public var prefillCount: Int { prefilling.count }
+@@ -39 +32 @@ public final class ContinuousBatch {
+-    public var isEmpty: Bool { waiting.isEmpty && running.isEmpty && prefilling.isEmpty }
++    public var isEmpty: Bool { waiting.isEmpty && running.isEmpty }
+@@ -45,2 +38 @@ public final class ContinuousBatch {
+-                adaptiveAdmission: Bool = false, suppressing: [UInt32] = []) throws {
+-        self.adaptiveAdmission = adaptiveAdmission
++                suppressing: [UInt32] = []) throws {
+@@ -79 +70,0 @@ public final class ContinuousBatch {
+-              !prefilling.contains(where: { $0.request.id == id }),
+@@ -86 +76,0 @@ public final class ContinuousBatch {
+-        prefilling.removeAll { $0.request.id == id }
+@@ -110,22 +100 @@ public final class ContinuousBatch {
+-            if adaptiveAdmission {
+-                // Reserve seats FIFO, then rotate partial prompts. Even a flood
+-                // of one-token requests cannot starve a partially admitted row.
+-                while next.count + prefilling.count < capacity, let request = waiting.first {
+-                    let session = try LFM3Session(engine: model, maxContext: request.prompt.count + request.limit - 1,
+-                                                  fullAttentionCache: precision)
+-                    prefilling.append(Admission(request: request, session: session))
+-                    waiting.removeFirst()
+-                }
+-                if !prefilling.isEmpty {
+-                    let row = prefilling.removeFirst()
+-                    let r = row.request
+-                    // Yield more often when a client is already streaming.
+-                    let budget = LFM3Session.prefillBatchSize / (next.isEmpty ? 1 : 2)
+-                    if let id = try model.admitSlice(r.prompt, media: r.media, session: row.session,
+-                                                     budget: budget, suppressing: suppressed) {
+-                        consume(id, r.id, r.limit, row.session, 1)
+-                    } else {
+-                        prefilling.append(row)
+-                    }
+-                }
+-            } else if next.count < capacity, !waiting.isEmpty {
++            if next.count < capacity, !waiting.isEmpty {
+@@ -162 +130,0 @@ public final class ContinuousBatch {
+-            prefilling.removeAll()

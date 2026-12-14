@@ -142,13 +142,14 @@ public struct LFM3AudioFrontend {
             throw SafetensorsError.badHeader
         }
         var offset = 12
-        var channels = 1, rate = sampleRate, bits = 16, format = 1
+        var channels = 0, rate = 0, bits = 0, format = 0
         var payload: (start: Int, count: Int)?
         while offset + 8 <= data.count {
             let id = u32(offset)
             let size = Int(u32(offset + 4))
             let body = offset + 8
             if id == 0x2074_6d66 {   // "fmt "
+                guard size >= 16, size <= data.count - body else { throw SafetensorsError.badHeader }
                 format = Int(u16(body))
                 channels = Int(u16(body + 2))
                 rate = Int(u32(body + 4))
@@ -159,7 +160,9 @@ public struct LFM3AudioFrontend {
             }
             offset = body + size + (size % 2)
         }
-        guard let payload else { throw SafetensorsError.badHeader }
+        guard let payload, channels > 0, rate > 0,
+              (format == 1 && [16, 24, 32].contains(bits)) || (format == 3 && bits == 32)
+        else { throw SafetensorsError.badHeader }
         let bytesPerSample = bits / 8
         let frames = payload.count / (bytesPerSample * channels)
         var samples = [Float](repeating: 0, count: frames)
@@ -191,6 +194,7 @@ public struct LFM3AudioFrontend {
                 samples[f] = sum / Float(channels)
             }
         }
+        guard samples.allSatisfy(\.isFinite) else { throw SafetensorsError.badHeader }
         return (samples, rate, isSilent)
     }
 

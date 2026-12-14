@@ -22,7 +22,8 @@ def sha(path):
 
 def prefill_sources():
     """Recover the shared inputs for the original shader and library snapshots."""
-    paths = ("Models/LFM3/Audio/AudioEncoder.swift", "Inference/DocumentAnswer.swift",
+    paths = ("Scheduling/ContinuousBatch.swift", "Models/LFM3/Audio/AudioFeatures.swift",
+             "Models/LFM3/Audio/AudioEncoder.swift", "Inference/DocumentAnswer.swift",
              "Shaders/audio_tensorops.metal", "Shaders/vision_ops.metal",
              "Shaders/lfm3_prepare.metal", "Shaders/lfm3_ops.metal", "Shaders/vision_attention.metal",
              "Shaders/lfm3_prefill.metal", "Models/LFM3/Text/LFM3GPU.swift")
@@ -31,7 +32,7 @@ def prefill_sources():
             dest = Path(tmp) / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(BASE / rel, dest)
-        for patch in ("live-decode.patch", "streaming-audio.patch", "batch-attention.patch", "prefill-swiglu.patch", "banded-prefill.patch", "prefix-cache.patch", "document-lookup.patch", "long-prefill.patch",
+        for patch in ("http-admission.patch", "live-decode.patch", "streaming-audio.patch", "batch-attention.patch", "prefill-swiglu.patch", "banded-prefill.patch", "prefix-cache.patch", "document-lookup.patch", "long-prefill.patch",
                       "prefill-schedule.patch", "prefill.patch"):
             subprocess.run(["git", "apply", "--unidiff-zero", HERE / patch], cwd=tmp, check=True)
         return {BASE / rel: (Path(tmp) / rel).read_bytes() for rel in paths}

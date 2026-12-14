@@ -270,8 +270,8 @@ public final class LFM3Session {
 }
 
 /// Precomputed media embeddings to splice into the decoder input.
-public struct MediaFeatures {
-    public struct Span {
+public struct MediaFeatures: Sendable {
+    public struct Span: Sendable {
         public let startRow: Int
         public let rows: Int
         public let values: [Float]
@@ -2097,5 +2097,23 @@ extension LFM3GPUModel {
             try runBF16Head(norm, into: logits)
         }
         return try encodeArgmax(logits, suppressing: suppressed)
+    }
+}
+
+extension LFM3GPUModel {
+    /// The scheduler has validated the entire request and owns this session.
+    /// Intermediate slices only append KV and convolution history. Discard the
+    /// session on failure, just as for a failed continuous decode step.
+    func admitSlice(_ ids: [Int], media: MediaFeatures?, session: LFM3Session,
+                    budget: Int, suppressing: [UInt32]) throws -> Int? {
+        let start = session.length
+        let end = min(ids.count, start + budget)
+        let final = end == ids.count
+        let range = start..<end
+        let features = range == ids.indices ? media : media?.slice(range, width: config.hiddenSize)
+        let result = try forwardChunk(tokenIDs: Array(ids[range]), dump: nil, session: session,
+                                      argmaxOnly: true, media: features, suppressing: suppressing,
+                                      finalLogits: final)
+        return final ? Int(result[0]) : nil
     }
 }

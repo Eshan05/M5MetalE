@@ -21,6 +21,13 @@ public final class ContinuousBatch {
         var last: Int
         var emitted: Int
     }
+    private struct Admission {
+        let request: Request
+        let session: LFM3Session
+    }
+    private var prefilling: [Admission] = []
+    private let adaptiveAdmission: Bool
+    public var prefillCount: Int { prefilling.count }
     private let model: LFM3GPUModel
     private let capacity: Int
     private let precision: LFM3Session.FullAttentionCache
@@ -29,13 +36,14 @@ public final class ContinuousBatch {
     private let stop: Set<Int>
     private var waiting: [Request] = []
     private var running: [Active] = []
-    public var isEmpty: Bool { waiting.isEmpty && running.isEmpty }
+    public var isEmpty: Bool { waiting.isEmpty && running.isEmpty && prefilling.isEmpty }
     public var activeCount: Int { running.count }
 
     public init(model: LFM3GPUModel, capacity: Int = 4,
                 precision: LFM3Session.FullAttentionCache = .float32,
                 stop: Set<Int> = [124900, 125014], groupShortPrompts: Bool = false,
-                suppressing: [UInt32] = []) throws {
+                adaptiveAdmission: Bool = false, suppressing: [UInt32] = []) throws {
+        self.adaptiveAdmission = adaptiveAdmission
         guard suppressing.count < model.config.vocabSize,
               suppressing.allSatisfy({ $0 < model.config.vocabSize }) else { throw Failure.invalidRequest }
         self.suppressed = suppressing
@@ -68,12 +76,14 @@ public final class ContinuousBatch {
             }
         }
         guard !running.contains(where: { $0.id == id }),
+              !prefilling.contains(where: { $0.request.id == id }),
               !waiting.contains(where: { $0.id == id }) else { throw Failure.duplicateID }
         guard waiting.count < 64 else { throw Failure.queueFull }
         waiting.append(Request(id: id, prompt: prompt, media: media, limit: limit))
     }
 
     public func cancel(id: Int) {
+        prefilling.removeAll { $0.request.id == id }
         waiting.removeAll { $0.id == id }
         running.removeAll { $0.id == id }
     }
@@ -97,7 +107,28 @@ public final class ContinuousBatch {
                     consume(token, row.id, row.limit, row.session, row.emitted + 1)
                 }
             }
-            if next.count < capacity, !waiting.isEmpty {
+            if adaptiveAdmission {
+                // Reserve seats FIFO, then rotate partial prompts. Even a flood
+                // of one-token requests cannot starve a partially admitted row.
+                while next.count + prefilling.count < capacity, let request = waiting.first {
+                    let session = try LFM3Session(engine: model, maxContext: request.prompt.count + request.limit - 1,
+                                                  fullAttentionCache: precision)
+                    prefilling.append(Admission(request: request, session: session))
+                    waiting.removeFirst()
+                }
+                if !prefilling.isEmpty {
+                    let row = prefilling.removeFirst()
+                    let r = row.request
+                    // Yield more often when a client is already streaming.
+                    let budget = LFM3Session.prefillBatchSize / (next.isEmpty ? 1 : 2)
+                    if let id = try model.admitSlice(r.prompt, media: r.media, session: row.session,
+                                                     budget: budget, suppressing: suppressed) {
+                        consume(id, r.id, r.limit, row.session, 1)
+                    } else {
+                        prefilling.append(row)
+                    }
+                }
+            } else if next.count < capacity, !waiting.isEmpty {
                 // Bound the packed workspace and avoid delaying active decoders
                 // behind a burst. Only group short prompts on an idle executor.
                 var count = 1
@@ -128,6 +159,7 @@ public final class ContinuousBatch {
             running = next
             return events
         } catch {
+            prefilling.removeAll()
             running.removeAll()
             throw error
         }
