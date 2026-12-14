@@ -56,7 +56,7 @@ One private test worker caches up to 16 visual feature entries with a combined 1
 | Four-second video with speech | 280 ms | 215 ms |
 | Odd frame count with speech | 264 ms | 211 ms |
 
-The feature budget excludes indexing, model state and other process memory. The control bypassed lookup in the same worker, so these are latency results only. A production cache needs explicit session isolation, invalidation and reset behavior. A unique image gets no follow-up benefit.
+The feature budget excludes indexing, model state and other process memory. The control bypassed lookup in the same worker, so these are latency results only. The [opt-in runtime cache](../second-pass/features/) adds explicit session isolation, invalidation and reset behavior. A unique image gets no follow-up benefit.
 
 ### 4. Overlap video processing
 

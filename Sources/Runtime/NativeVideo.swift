@@ -46,9 +46,10 @@ struct NativeVideo {
         }
     }
 
-    init(path: String, soundtrack: Bool) async throws {
-        let asset = AVURLAsset(url: URL(fileURLWithPath: path),
-                               options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    init(path: String, soundtrack: Bool, uploaded: Bool = false) async throws {
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        if uploaded { options[AVURLAssetReferenceRestrictionsKey] = AVAssetReferenceRestrictions.forbidAll.rawValue }
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path), options: options)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.missingVideo }
         let (size, transform, range) = try await track.load(.naturalSize, .preferredTransform, .timeRange)
         let duration = range.duration.seconds

@@ -35,12 +35,14 @@ fi
 if selected 3 || selected 4; then
   sed '/^typealias Request/,$d' evals/multimodal/video.swift > "$work/movies.swift"
   swift "$work/movies.swift" "$work/movies"
+  # Reconstruct the pre-cache worker for the two historical patches.
+  (cd "$work/build" && git apply --reverse "$e/../second-pass/features/cache.patch")
   for kind in reuse overlap; do
     if [[ "$kind" == reuse ]]; then selected 3 || continue; exe=mediaProbe
     else selected 4 || continue; exe=overlap
     fi
     mkdir "$work/src-$kind"
-    cp Sources/Runtime/MediaBatch.swift "$work/src-$kind/main.swift"
+    cp "$work/build/Sources/Runtime/MediaBatch.swift" "$work/src-$kind/main.swift"
     cp Sources/Runtime/NativeVideo.swift "$work/src-$kind/"
     (cd "$work/src-$kind" && git apply --unidiff-zero "$e/$kind.patch")
     link -package-name build "$work/src-$kind/main.swift" "$work/src-$kind/NativeVideo.swift" -o "$work/$exe"
