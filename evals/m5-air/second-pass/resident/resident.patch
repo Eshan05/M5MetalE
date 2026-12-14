@@ -1,0 +1,162 @@
+--- a/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
++++ b/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
+@@ -197,7 +197,8 @@
+     let slidingCacheMask: UInt32
+     let kCache: [MTLBuffer?]
+     let vCache: [MTLBuffer?]
+-    let convHistory: [MTLBuffer?]
++    var convHistory: [MTLBuffer?]
++    var nextHistory: [MTLBuffer?]?
+
+     public init(
+         engine: LFM3GPUModel, maxContext: Int = 4096, fullAttentionCache: FullAttentionCache = .float32
+@@ -709,7 +710,7 @@
+
+     private var cachedSuppression: (ids: [UInt32], buffer: MTLBuffer)?
+
+-    private func encodeArgmax(_ logits: MTLBuffer, suppressing: [UInt32], row: Int = 0) throws -> MTLBuffer {
++    private func encodeArgmax(_ logits: MTLBuffer, suppressing: [UInt32], row: Int = 0, into destination: MTLBuffer? = nil) throws -> MTLBuffer {
+         if cachedSuppression?.ids != suppressing {
+             guard let buffer = ctx.buffer(suppressing.isEmpty ? [0] : suppressing) else {
+                 throw MetalEngineError.commandBufferFailed
+@@ -721,7 +722,7 @@
+         }
+         let tileCount = (config.vocabSize + 1023) / 1024
+         let tiles = try scratch(tileCount * 2)
+-        let result = try scratch(2)
++        let result = try destination ?? scratch(2)
+         try ctx.runGroups(ctx.pipeline("argmax_logit_tiles", in: "lfm3_ops"),
+                 buffers: [(logits, row * config.vocabSize * 4, 0), (tiles, 0, 1), (suppressed, 0, 3)],
+                 constants: [(UInt32(config.vocabSize), 2), (UInt32(suppressing.count), 4)],
+@@ -761,7 +762,7 @@
+         var op: MTLBuffer
+         if layer.type == "conv" {
+             if let session {
+-                op = try convCached(layer, normed, tokens, history: session.convHistory[index]!)
++                op = try convCached(layer, normed, tokens, history: session.convHistory[index]!, next: session.nextHistory?[index])
+             } else {
+                 op = try conv(layer, normed, tokens, dump: dump)
+             }
+@@ -1009,7 +1010,7 @@
+     }
+
+     /// Conv path with rolling history, shared by prefill and decode.
+-    private func convCached(_ layer: GPULayer, _ x: MTLBuffer, _ tokens: Int, history: MTLBuffer) throws -> MTLBuffer {
++    private func convCached(_ layer: GPULayer, _ x: MTLBuffer, _ tokens: Int, history: MTLBuffer, next: MTLBuffer?) throws -> MTLBuffer {
+         let h = config.hiddenSize
+         guard let inProj = layer.inProj, let outProj = layer.outProj, let kernel = layer.convKernel else {
+             throw MetalEngineError.commandBufferFailed
+@@ -1027,10 +1028,17 @@
+             try inProj.run(ctx, x: x, y: proj)
+         }
+         let gated = try scratch(tokens * h)
+-        try run("conv_chunk",
+-                buffers: [(proj, 0), (history, 1), (kernel, 2), (gated, 3)],
+-                constants: [(UInt32(tokens), 4), (UInt32(h), 5), (UInt32(config.convLCache), 6)],
+-                threads: h * ((tokens + 7) / 8))
++        if let next {
++            precondition(tokens == 1)
++            try run("conv_resident",
++                    buffers: [(proj, 0), (history, 1), (kernel, 2), (gated, 3), (next, 4)],
++                    constants: [(UInt32(h), 5), (UInt32(config.convLCache), 6)], threads: h)
++        } else {
++            try run("conv_chunk",
++                    buffers: [(proj, 0), (history, 1), (kernel, 2), (gated, 3)],
++                    constants: [(UInt32(tokens), 4), (UInt32(h), 5), (UInt32(config.convLCache), 6)],
++                    threads: h * ((tokens + 7) / 8))
++        }
+         if tensorPrefill {
+             return try projectMPP(outProj, x: gated, tokens: tokens)
+         }
+@@ -2063,7 +2071,8 @@
+     }
+
+     private func prepareToken(
+-        _ input: MTLBuffer, _ session: LFM3Session, _ suppressed: [UInt32]
++        _ input: MTLBuffer, _ session: LFM3Session, _ suppressed: [UInt32],
++        fromWinner: Bool = false, into destination: MTLBuffer? = nil
+     ) throws -> MTLBuffer {
+         let h = config.hiddenSize
+         let begin = DispatchTime.now().uptimeNanoseconds
+@@ -2071,7 +2080,7 @@
+         poolIndex = 0
+         let hidden = try scratch(h)
+         try ctx.beginBatch()
+-        try ctx.run(ctx.pipeline("embed_lookup", in: "lfm3_ops"),
++        try ctx.run(ctx.pipeline(fromWinner ? "embed_winner" : "embed_lookup", in: "lfm3_ops"),
+                     buffers: [(embedding, embeddingOffset, 0), (input, 0, 1), (hidden, 0, 2)],
+                     constants: [(UInt32(h), 3)], threads: h)
+         // Reserve the second scratch slot across layers. Each FFN writes the
+@@ -2097,6 +2106,6 @@
+         } else {
+             try runBF16Head(norm, into: logits)
+         }
+-        return try encodeArgmax(logits, suppressing: suppressed)
++        return try encodeArgmax(logits, suppressing: suppressed, into: destination)
+     }
+ }
+--- a/Sources/MetalEngine/Shaders/lfm3_ops.metal
++++ b/Sources/MetalEngine/Shaders/lfm3_ops.metal
+@@ -1020,4 +1020,33 @@
+             acc += w[c*k+k-1-j] * trail[(k-1+t-j)*h+c];
+         out[t*h+c] = acc*p[base+h];
+     }
++}
++
++kernel void embed_winner(device const ushort *E [[buffer(0)]],
++                         device const float2 *winner [[buffer(1)]],
++                         device float *out [[buffer(2)]],
++                         constant uint &hidden [[buffer(3)]],
++                         uint d [[thread_position_in_grid]]) {
++    // An invalid winner ends decoding. Its speculative successor is discarded.
++    const uint id = uint(max(0.0f, winner[0].y));
++    out[d] = as_type<float>(uint(E[id * hidden + d]) << 16);
+ }
++
++kernel void conv_resident(device const float *p [[buffer(0)]],
++                          device const float *history [[buffer(1)]],
++                          device const float *w [[buffer(2)]],
++                          device float *out [[buffer(3)]],
++                          device float *next [[buffer(4)]],
++                          constant uint &h [[buffer(5)]],
++                          constant uint &k [[buffer(6)]],
++                          uint c [[thread_position_in_grid]]) {
++    const float current = p[c] * p[2*h+c];
++    float acc = 0;
++    for (uint j=0; j<k; ++j) {
++        float v = j == 0 ? current : history[(k-1-j)*h+c];
++        acc += w[c*k+k-1-j] * v;
++    }
++    out[c] = acc * p[h+c];
++    for (uint j=0; j+2<k; ++j) next[j*h+c] = history[(j+1)*h+c];
++    next[(k-2)*h+c] = current;
++}
+--- a/Sources/MetalEngine/Queue.swift
++++ b/Sources/MetalEngine/Queue.swift
+@@ -2,7 +2,7 @@
+ import Metal
+
+ // Only the prepared single-stream loop uses this adapter in the benchmark copy.
+-// No two GPU submissions overlap. The CPU prepares one step ahead of the GPU.
++// In lookahead mode the next step waits on the previous submission on the GPU.
+ final class SubmissionQueue {
+     private final class Slot {
+         let allocator: MTL4CommandAllocator
+@@ -30,6 +30,7 @@
+     private let slots: [Slot]
+     private var index = 0
+     private var encoder: MTL4ComputeCommandEncoder?
++    var lookahead = false
+     private var dispatches = 0
+     // Most slots bind identical buffers each step. Validate identity before
+     // reusing a GPU address. Retain all encountered allocations for this fixture.
+@@ -56,6 +57,9 @@
+         guard let enc = slot.commands.makeComputeCommandEncoder() else {
+             throw MetalEngineError.commandBufferFailed
+         }
++        if lookahead {
++            enc.barrier(afterQueueStages: .dispatch, beforeStages: .dispatch, visibilityOptions: .device)
++        }
+         enc.setArgumentTable(slot.bindings)
+         encoder = enc
+         bindingIndex = 0
