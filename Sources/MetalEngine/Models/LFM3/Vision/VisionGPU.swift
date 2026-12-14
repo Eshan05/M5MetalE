@@ -16,10 +16,18 @@ public final class LFM3VisionGPUModel {
     let store: OllamaModel
     public let config: Config
     public private(set) var lastGPUSeconds: Double = 0
-    private var weightCache: [String: MTLBuffer] = [:]
+    private typealias Weight = (buffer: MTLBuffer, offset: Int)
+    private var weightCache: [String: Weight] = [:]
+    private var vectorCache: [String: MTLBuffer] = [:]
     private var mppLibrary: MTLLibrary?
     private var mppPipelines: [String: MTLComputePipelineState] = [:]
     private let useSIMDAttention: Bool
+    private lazy var fusedFFN: MTLComputePipelineState? = {
+        guard ctx.device.supportsFamily(.apple10), config.hidden == 1024, config.intermediate == 2560,
+              let kernel = try? ctx.pipeline("vision_fused_swiglu", in: "audio_tensorops", metal4: true),
+              kernel.threadExecutionWidth == 32, kernel.maxTotalThreadsPerThreadgroup >= 512 else { return nil }
+        return kernel
+    }()
     private var scratchPool: [MTLBuffer] = []
     private var scratchIndex = 0
 
@@ -137,20 +145,30 @@ public final class LFM3VisionGPUModel {
 
     // MARK: - Weights
 
-    private func weight(_ name: String) throws -> MTLBuffer {
+    /// Keep immutable BF16 matrices file-backed, as in the audio encoder.
+    /// A nonaligned tensor or a driver refusing the mapping uses a private copy.
+    private func weight(_ name: String) throws -> Weight {
         if let cached = weightCache[name] { return cached }
-        let file = try MappedSafetensors(url: store.url(name))
-        let buffer: MTLBuffer = try file.withTensor(name) { _, raw in
-            guard let b = ctx.buffer(bytes: raw) else { throw MetalEngineError.commandBufferFailed }
-            return b
+        let url = try store.url(name)
+        let file = try MappedSafetensors(url: url)
+        let info = try file.info(name)
+        guard info.dtype == "BF16" else { throw SafetensorsError.badHeader }
+        let weight: Weight
+        if let mapped = ctx.mappedTensor(url: url, offset: file.fileOffset(info),
+                                         bytes: info.end - info.start, alignment: 16) {
+            weight = mapped
+        } else {
+            weight = try file.withTensor(name) { _, raw in
+                guard let copy = ctx.buffer(bytes: raw) else { throw MetalEngineError.commandBufferFailed }
+                return (copy, 0)
+            }
         }
-        weightCache[name] = buffer
-        return buffer
+        weightCache[name] = weight
+        return weight
     }
 
     private func floatVector(_ name: String) throws -> MTLBuffer {
-        let key = "float:" + name
-        if let cached = weightCache[key] { return cached }
+        if let cached = vectorCache[name] { return cached }
         let file = try MappedSafetensors(url: store.url(name))
         let values: [Float] = try file.withTensor(name) { info, raw in
             let count = info.shape.reduce(1, *)
@@ -159,7 +177,7 @@ public final class LFM3VisionGPUModel {
             }
         }
         guard let b = ctx.buffer(values) else { throw MetalEngineError.commandBufferFailed }
-        weightCache[key] = b
+        vectorCache[name] = b
         return b
     }
 
@@ -244,7 +262,7 @@ public final class LFM3VisionGPUModel {
                 let n = min(8, tokens - start)
                 try ctx.runGroups(
                     pso,
-                    buffers: [(w, 0, 0), (x, 0, 1), (y, 0, 2)],
+                    buffers: [(w.buffer, w.offset, 0), (x, 0, 1), (y, 0, 2)],
                     constants: [
                         (UInt32(rows), 3), (UInt32(cols), 4),
                         (UInt32(start), 5), (UInt32(n), 6),
@@ -259,7 +277,7 @@ public final class LFM3VisionGPUModel {
         let pso = try ctx.pipeline("gemv_bf16", in: "vision_ops")
         try ctx.runGroups(
             pso,
-            buffers: [(w, 0, 0), (x, 0, 1), (y, 0, 2)],
+            buffers: [(w.buffer, w.offset, 0), (x, 0, 1), (y, 0, 2)],
             constants: [(UInt32(rows), 3), (UInt32(cols), 4)],
             groups: rows,
             threadsPerGroup: 128
@@ -282,10 +300,11 @@ public final class LFM3VisionGPUModel {
         let mp = (tokens + 31) / 32 * 32
         guard rows.isMultiple(of: 64) else { throw MetalEngineError.commandBufferFailed }
         let pso = try mppPipeline("proj")
+        let w = try weight(name)
         let out = try scratch(mp * rows)
         try ctx.runGroups(
             pso,
-            buffers: [(packed, 0, 0), (try weight(name), 0, 1), (out, 0, 2)],
+            buffers: [(packed, 0, 0), (w.buffer, w.offset, 1), (out, 0, 2)],
             constants: [(UInt32(cols), 3), (UInt32(rows), 4), (UInt32(mp / 32), 5)],
             groups: (mp / 32) * (rows / 64),
             threadsPerGroup: 32
@@ -307,9 +326,10 @@ public final class LFM3VisionGPUModel {
         return pso
     }
 
-    private func rms(_ x: MTLBuffer, weight name: String, rows: Int, n: Int) throws -> MTLBuffer {
+    private func rms(_ x: MTLBuffer, weight name: String, rows: Int, n: Int,
+                     into destination: MTLBuffer? = nil) throws -> MTLBuffer {
         let w = try floatVector(name)
-        let out = try scratch(rows * n)
+        let out = try destination ?? scratch(rows * n)
         try runGroups("rms_norm_rows", buffers: [(x, 0), (w, 1), (out, 2)],
                       constants: [(UInt32(n), 3)], floats: [(config.eps, 4)],
                       groups: rows, threadsPerGroup: 128, in: "lfm3_ops")
@@ -331,60 +351,100 @@ public final class LFM3VisionGPUModel {
 
     // MARK: - Blocks
 
+    private func operatorInput(_ x: MTLBuffer, tokens: Int, layer: Int) throws -> MTLBuffer {
+        let name = "\(Self.prefix)layers.\(layer).operator_norm.weight"
+        if fusedFFN != nil {
+            let padded = (tokens + 31) / 32 * 32
+            let packed = try scratch(padded * config.hidden / 2)
+            try runGroups("vision_operator_pack",
+                          buffers: [(x, 0), (try floatVector(name), 1), (packed, 2)],
+                          constants: [(UInt32(tokens), 3)], floats: [(config.eps, 4)],
+                          groups: padded, threadsPerGroup: 128)
+            return packed
+        }
+        let normalized = try rms(x, weight: name, rows: tokens, n: config.hidden)
+        return try bf16Activation(normalized, tokens: tokens, cols: config.hidden)
+    }
+
     private func convBlock(_ x: MTLBuffer, layer i: Int, height: Int, width: Int, tokens: Int) throws -> MTLBuffer {
         let d = config.hidden
+        let start = scratchIndex
         let p = "\(Self.prefix)layers.\(i).conv"
-        let proj = try linear(x, tokens: tokens, cols: d, rows: 3 * d, p + ".in_proj.weight")
+        let proj: MTLBuffer
+        if (3 * d).isMultiple(of: 64) {
+            let packed = try operatorInput(x, tokens: tokens, layer: i)
+            proj = try project(packed, tokens: tokens, cols: d, rows: 3 * d, p + ".in_proj.weight")
+        } else {
+            let norm = "\(Self.prefix)layers.\(i).operator_norm.weight"
+            let normalized = try rms(x, weight: norm, rows: tokens, n: d)
+            proj = try linear(normalized, tokens: tokens, cols: d, rows: 3 * d, p + ".in_proj.weight")
+        }
         let kernel = try floatVector(p + ".spatial_conv.weight")
         let merged = try scratch(tokens * d)
         try run("vision_conv",
                 buffers: [(proj, 0), (kernel, 1), (merged, 2)],
                 constants: [(UInt32(height), 3), (UInt32(width), 4), (UInt32(d), 5)],
                 threads: tokens * d)
+        scratchIndex = start  // Only merged remains live, past the two projection slots.
         return try linear(merged, tokens: tokens, cols: d, rows: d, p + ".out_proj.weight")
+    }
+
+    // Consumes a fresh Q or K projection. Its unrotated values have no later readers.
+    private func rotateHead(_ x: MTLBuffer, weight: String, tokens: Int,
+                            heads: Int, width: Int, d: Int) throws -> MTLBuffer {
+        if d == 64 && ctx.device.supportsFamily(.apple10) {
+            try run("vision_norm_rope64", buffers: [(x, 0), (try floatVector(weight), 1)],
+                    constants: [(UInt32(heads), 2), (UInt32(width), 3)],
+                    floats: [(config.eps, 4), (config.ropeTheta, 5)], threads: tokens * heads * 32)
+            return x
+        }
+        let normalized = try headNorm(x, weight: weight, rows: tokens * heads, heads: heads, d: d)
+        let rotated = try scratch(tokens * heads * d)
+        try run("rope2d", buffers: [(normalized, 0), (rotated, 1)],
+                constants: [(UInt32(heads), 2), (UInt32(width), 3), (UInt32(d), 4)],
+                floats: [(config.ropeTheta, 5)], threads: tokens * heads)
+        return rotated
     }
 
     private func attention(
         _ x: MTLBuffer, layer i: Int, height: Int, width: Int, tokens: Int
     ) throws -> MTLBuffer {
         let d = config.hidden / config.heads
+        let start = scratchIndex
         let p = "\(Self.prefix)layers.\(i).self_attn"
-        let packed = try bf16Activation(x, tokens: tokens, cols: config.hidden)
-        var q = try project(packed, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".q_proj.weight")
-        var k = try project(packed, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".k_proj.weight")
+        let packed = try operatorInput(x, tokens: tokens, layer: i)
+        let q = try project(packed, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".q_proj.weight")
+        let k = try project(packed, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".k_proj.weight")
         let v = try project(packed, tokens: tokens, cols: config.hidden, rows: config.kvHeads * d, p + ".v_proj.weight")
-        q = try headNorm(q, weight: p + ".q_layernorm.weight", rows: tokens * config.heads, heads: config.heads, d: d)
-        k = try headNorm(k, weight: p + ".k_layernorm.weight", rows: tokens * config.kvHeads, heads: config.kvHeads, d: d)
-        let qr = try scratch(tokens * config.hidden)
-        let kr = try scratch(tokens * config.kvHeads * d)
-        try run("rope2d", buffers: [(q, 0), (qr, 1)],
-                constants: [(UInt32(config.heads), 2), (UInt32(width), 3), (UInt32(d), 4)],
-                floats: [(config.ropeTheta, 5)], threads: tokens * config.heads)
-        try run("rope2d", buffers: [(k, 0), (kr, 1)],
-                constants: [(UInt32(config.kvHeads), 2), (UInt32(width), 3), (UInt32(d), 4)],
-                floats: [(config.ropeTheta, 5)], threads: tokens * config.kvHeads)
+        let qr = try rotateHead(q, weight: p + ".q_layernorm.weight", tokens: tokens,
+                                heads: config.heads, width: width, d: d)
+        let kr = try rotateHead(k, weight: p + ".k_layernorm.weight", tokens: tokens,
+                                heads: config.kvHeads, width: width, d: d)
         let attn = try scratch(tokens * config.hidden)
         if usesStreamingAttention && tokens > 1024 {
             try streamingAttention(qr, kr, v, into: attn, tokens: tokens)
-            return try linear(attn, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".out_proj.weight")
-        }
-        if useSIMDAttention && d == 64 && config.heads <= 16
+        } else if useSIMDAttention && d == 64 && config.heads <= 16
             && (768...1024).contains(tokens) && tokens % 32 == 0 {
             try tensorAttention(qr, kr, v, into: attn, tokens: tokens)
-            return try linear(attn, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".out_proj.weight")
+        } else {
+            let attentionKernel = useSIMDAttention && d == 64 && (256...1024).contains(tokens)
+                ? "attention_bidir_simd64" : "attention_bidir"
+            try runGroups(attentionKernel,
+                          buffers: [(qr, 0), (kr, 1), (v, 2), (attn, 3)],
+                          constants: [
+                              (UInt32(tokens), 4), (UInt32(config.heads), 5),
+                              (UInt32(config.kvHeads), 6), (UInt32(d), 7),
+                          ],
+                          floats: [(1 / sqrtf(Float(d)), 8)],
+                          groups: tokens * config.heads)
         }
-        let attentionKernel = useSIMDAttention && d == 64 && (256...1024).contains(tokens)
-            ? "attention_bidir_simd64" : "attention_bidir"
-        try runGroups(attentionKernel,
-                      buffers: [(qr, 0), (kr, 1), (v, 2), (attn, 3)],
-                      constants: [
-                          (UInt32(tokens), 4), (UInt32(config.heads), 5),
-                          (UInt32(config.kvHeads), 6), (UInt32(d), 7),
-                      ],
-                      floats: [(1 / sqrtf(Float(d)), 8)],
-                      groups: tokens * config.heads)
+        // Q/K/V are dead. The attention output lives beyond both slots
+        // used by the following cast and projection.
+        scratchIndex = start
         return try linear(attn, tokens: tokens, cols: config.hidden, rows: config.hidden, p + ".out_proj.weight")
     }
+
+    package var patchLimit: Int { usesStreamingAttention ? LFM3ImagePreprocess.maxPatches : 4096 }
 
     private var usesStreamingAttention: Bool {
         useSIMDAttention && config.heads > 0 && config.hidden / config.heads == 64
@@ -435,14 +495,39 @@ public final class LFM3VisionGPUModel {
                           groups: config.heads * tiles * 2, threadsPerGroup: 32)
     }
 
-    private func mlp(_ x: MTLBuffer, layer i: Int, tokens: Int) throws -> MTLBuffer {
+    private func mlp(_ x: MTLBuffer, branch: MTLBuffer, layer i: Int, tokens: Int) throws -> MTLBuffer {
         let d = config.hidden
         let f = config.intermediate
         let p = "\(Self.prefix)layers.\(i).feed_forward"
-        let activation = try bf16Activation(x, tokens: tokens, cols: d)
+        let norm = "\(Self.prefix)layers.\(i).ffn_norm.weight"
+        let paddedRows = (tokens + 31) / 32 * 32
+        if let kernel = fusedFFN {
+            // The first operator slot held its normalized input, never its output.
+            let activation = try scratch(paddedRows * d / 2)
+            try runGroups("vision_residual_pack",
+                          buffers: [(x, 0), (branch, 1), (try floatVector(norm), 2), (activation, 3)],
+                          constants: [(UInt32(tokens), 4)], floats: [(config.eps, 5)],
+                          groups: paddedRows, threadsPerGroup: 128)
+            let act = try scratch(paddedRows * f / 2)
+            let rowTiles = paddedRows / 32
+            let tiles = rowTiles * (f / 32)
+            // On the M5 Air a small, odd number of row tiles leaves a
+            // longer final wave with 16 SIMD groups per threadgroup.
+            let simds = rowTiles < 16 && !rowTiles.isMultiple(of: 2) ? 8 : 16
+            let up = try weight(p + ".w1.weight")
+            let gate = try weight(p + ".w3.weight")
+            try ctx.runGroups(kernel, buffers: [(activation, 0, 0), (up.buffer, up.offset, 1),
+                                                (gate.buffer, gate.offset, 2), (act, 0, 3)],
+                              constants: [(UInt32(d), 4), (UInt32(f), 5), (UInt32(paddedRows / 32), 6)],
+                              groups: (tiles + simds - 1) / simds, threadsPerGroup: simds * 32)
+            return try project(act, tokens: tokens, cols: f, rows: d, p + ".w2.weight")
+        }
+        try addInPlace(x, branch, count: tokens * d)
+        let normalized = try rms(x, weight: norm, rows: tokens, n: d)
+        let activation = try bf16Activation(normalized, tokens: tokens, cols: d)
         let a = try project(activation, tokens: tokens, cols: d, rows: f, p + ".w1.weight")
         let b = try project(activation, tokens: tokens, cols: d, rows: f, p + ".w3.weight")
-        let count = (tokens + 31) / 32 * 32 * f
+        let count = paddedRows * f
         let act = try scratch(count / 2)
         try run("swiglu_bf16", buffers: [(a, 0), (b, 1), (act, 2)],
                 constants: [(UInt32(tokens * f), 3)], threads: count, in: "lfm3_ops")
@@ -474,7 +559,7 @@ public final class LFM3VisionGPUModel {
             let n = min(8, tokens - start)
             try ctx.runGroups(
                 pso,
-                buffers: [(w, 0, 0), (x, 0, 1), (y, 0, 2)],
+                buffers: [(w.buffer, w.offset, 0), (x, 0, 1), (y, 0, 2)],
                 constants: [(UInt32(f), 3), (UInt32(d), 4), (UInt32(start), 5), (UInt32(n), 6)],
                 groups: f,
                 threadsPerGroup: 128
@@ -502,7 +587,7 @@ public final class LFM3VisionGPUModel {
                 let n = min(8, tokens - start)
                 try ctx.runGroups(
                     pso,
-                    buffers: [(w, 0, 0), (x, 0, 1), (y, 0, 2)],
+                    buffers: [(w.buffer, w.offset, 0), (x, 0, 1), (y, 0, 2)],
                     constants: [
                         (UInt32(f), 3), (UInt32(d), 4),
                         (UInt32(start), 5), (UInt32(n), 6),
@@ -523,28 +608,26 @@ public final class LFM3VisionGPUModel {
         let n = height * width
         let d = config.hidden
         precondition(pixels.count == n * 1536)
-        let limit = usesStreamingAttention ? LFM3ImagePreprocess.maxPatches : 4096
+        let limit = patchLimit
         guard n <= limit else { throw MetalEngineError.imagePatchLimitExceeded(limit) }
         scratchIndex = 0
         try ctx.beginBatch()
         defer { ctx.discardBatch() }
         let pixelBuffer = try buffer(pixels)
-        var x = try linear(pixelBuffer, tokens: n, cols: 1536, rows: d, Self.prefix + "patchifier.weight")
-        x = try rms(x, weight: Self.prefix + "embedding_norm.weight", rows: n, n: d)
-        // Only x crosses the layer boundary. The serial encoder keeps all
-        // accesses to GPU-written scratch in order.
+        // Only the residual survives between layers. Reserve its slot first
+        // so the serial encoder can reuse patchifier storage in layer zero.
+        let x = try scratch(n * d)
         let layerScratch = scratchIndex
+        let patches = try linear(pixelBuffer, tokens: n, cols: 1536, rows: d, Self.prefix + "patchifier.weight")
+        _ = try rms(patches, weight: Self.prefix + "embedding_norm.weight", rows: n, n: d, into: x)
         for (i, kind) in config.layerTypes.enumerated() {
             scratchIndex = layerScratch
-            let normalized = try rms(x, weight: "\(Self.prefix)layers.\(i).operator_norm.weight", rows: n, n: d)
             let op = kind == "conv"
-                ? try convBlock(normalized, layer: i, height: height, width: width, tokens: n)
-                : try attention(normalized, layer: i, height: height, width: width, tokens: n)
-            try addInPlace(x, op, count: n * d)
-            // The residual is now in x. The FFN can reuse all operator temporaries.
+                ? try convBlock(x, layer: i, height: height, width: width, tokens: n)
+                : try attention(x, layer: i, height: height, width: width, tokens: n)
+            // Consume the branch before reusing its output slot.
             scratchIndex = layerScratch
-            let ffnIn = try rms(x, weight: "\(Self.prefix)layers.\(i).ffn_norm.weight", rows: n, n: d)
-            let ffn = try mlp(ffnIn, layer: i, tokens: n)
+            let ffn = try mlp(x, branch: op, layer: i, tokens: n)
             try addInPlace(x, ffn, count: n * d)
         }
         scratchIndex = layerScratch

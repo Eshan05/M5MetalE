@@ -81,7 +81,7 @@ def measure(pid, call):
 
 
 def native(proc, batch):
-    wire = [{k: c[k] for k in ("prompt","wave","image","video","frames","limit") if c.get(k)}
+    wire = [{k: c[k] for k in ("prompt","wave","image","video","frames","soundtrack","limit") if c.get(k) is not None}
             for c in batch]
     proc.stdin.write(json.dumps(wire).encode() + b"\n")
     proc.stdin.flush()

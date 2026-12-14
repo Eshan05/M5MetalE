@@ -8,6 +8,7 @@ private struct MediaRequest: Decodable {
     let wave: String?
     let video: String?
     let frames: Int?
+    let soundtrack: Bool?
     let limit: Int?
 }
 
@@ -16,6 +17,7 @@ private struct BatchReply: Encodable {
     let inputLengths: [Int]
     let generated: [[Int]]
     let sampleTimes: [[Double]]
+    let videoInfo: [NativeVideo.Info?]?
     let tokenTimesMS: [[Double]]?
     let preparedMS: Double
     let firstTokenMS: [Double?]
@@ -67,6 +69,68 @@ private final class MediaRunner {
         return (try vision.forward(pixels: p.pixels, height: p.gridHeight, width: p.gridWidth), p.tokens)
     }
 
+    private struct Input {
+        var ids = [124894,124899,5922,207]
+        var spans = [MediaFeatures.Span]()
+
+        mutating func append(_ features: Features, marker: Int, wrapped: Bool = true) {
+            if wrapped { ids.append(125009) }
+            spans.append(.init(startRow: ids.count, rows: features.tokens, values: features.values))
+            ids.append(contentsOf: repeatElement(marker, count: features.tokens))
+            if wrapped { ids.append(125010) }
+        }
+    }
+
+    // Match LFM3-Omni's _video_expansion. One outer span encloses timestamped
+    // video pairs and bare audio spans. A separate question is outside it.
+    private func encode(_ movie: NativeVideo, question: Features?, suffixCount: Int, limit: Int,
+                        into input: inout Input) async throws -> NativeVideo.Info {
+        if !movie.samples.isEmpty {
+            let instruction = question == nil
+                ? "Answer questions about the video using what you see and hear."
+                : "The video includes its own soundtrack. The audio after the video is the user's question. Answer it using the video and its soundtrack."
+            input.ids = [124894,124899] + tokenizer.encode("system\n" + instruction)
+                + [124900,207,124899,5922,207]
+        }
+        let timestamps = movie.timestamps
+        let labels = timestamps.map { tokenizer.encode(String(format: "<%.1f seconds>", $0)) }
+        let audioCount = movie.samples.isEmpty ? 0 : LFM3AudioFrontend.tokenCount(samples: movie.samples.count)
+        let ranges = movie.audioRanges(tokens: audioCount)
+        // Reserve the reply, outer and per-pair vision markers, audio, and question first.
+        let overhead = input.ids.count + suffixCount + 2 + labels.reduce(0) { $0 + $1.count + 2 }
+            + audioCount + (question.map { $0.tokens + 2 } ?? 0)
+        let available = LFM3Session.supportedContext - (limit - 1) - overhead
+        guard available >= movie.pairCount else { throw NativeVideo.Failure.insufficientContext }
+        let grid = try LFM3ImagePreprocess.videoGrid(height: Int(movie.size.height), width: Int(movie.size.width),
+            pairs: movie.pairCount, availableTokens: available, patchLimit: vision.patchLimit)
+        var sound = [Float]()
+        if audioCount > 0 {
+            let f = frontend.extract(samples: movie.samples)
+            let encoded = try audio.forward(features: f.data, melBins: LFM3AudioFrontend.melBins, frames: f.frames)
+            guard encoded.tokens == audioCount, encoded.values.count == audioCount * model.config.hiddenSize
+                else { throw NativeVideo.Failure.cannotDecodeAudio }
+            sound = encoded.values
+        }
+        let frames = try await movie.frames(width: grid.width, height: grid.height)
+        input.ids.append(125009)
+        for i in labels.indices {
+            input.ids += labels[i]
+            let pair = LFM3ImagePreprocess.packPair(frames.rgb[2 * i], frames.rgb[min(2 * i + 1, frames.rgb.count - 1)],
+                                                   height: grid.height, width: grid.width)
+            let features = try vision.forward(pixels: pair.pixels, height: pair.gridHeight, width: pair.gridWidth)
+            input.append((features, pair.tokens), marker: 125029)
+            if !ranges[i].isEmpty {
+                let d = model.config.hiddenSize
+                let values = sound[(ranges[i].lowerBound * d)..<(ranges[i].upperBound * d)]
+                input.append((Array(values), ranges[i].count), marker: 125031, wrapped: false)
+            }
+        }
+        input.ids.append(125010)
+        if let question { input.append(question, marker: 125031) }
+        return NativeVideo.Info(hardwareDecoded: frames.hardware, width: grid.width, height: grid.height,
+            timestamps: timestamps, soundtrackTokens: ranges.map(\.count), questionTokens: question?.tokens ?? 0)
+    }
+
     func run(_ requests: [MediaRequest], serial: Bool) async throws -> BatchReply {
         let n = requests.count
         guard (1...4).contains(n) else { throw ContinuousBatch.Failure.invalidRequest }
@@ -77,23 +141,20 @@ private final class MediaRunner {
         var lengths = [Int]()
         var tokenTimes = CommandLine.arguments.contains("--token-times") ? [[Double]](repeating: [], count: n) : nil
         var times = [[Double]](repeating: [], count: n)
+        var info = [NativeVideo.Info?](repeating: nil, count: n)
         for (index, request) in requests.enumerated() {
             let limit = request.limit ?? 64
-            let frames = request.frames ?? 2
-            guard (1...1024).contains(limit), (2...4).contains(frames),
+            let native = request.video != nil && request.frames == nil
+            guard (1...1024).contains(limit), request.frames.map({ (2...4).contains($0) }) ?? true,
+                  request.soundtrack == nil || native || (request.frames != nil && request.soundtrack == false),
                   request.video == nil || request.image == nil,
                   request.video != nil || request.frames == nil,
                   !request.prompt.isEmpty, request.prompt.utf8.count <= 32768 else {
                 throw ContinuousBatch.Failure.invalidRequest
             }
-            var ids = [124894,124899,5922,207]
-            var spans = [MediaFeatures.Span]()
-            func append(_ features: Features, marker: Int) {
-                ids.append(125009)
-                spans.append(.init(startRow: ids.count, rows: features.tokens, values: features.values))
-                ids.append(contentsOf: repeatElement(marker, count: features.tokens))
-                ids.append(125010)
-            }
+            let suffix = tokenizer.encode(request.prompt) + [124900,207,124899,63514,207,124901,124902]
+            var input = Input()
+            var question: Features?
             func still(_ path: String) throws -> Features {
                 try visual(LFM3ImagePreprocess.decodeRGB(Data(contentsOf: URL(fileURLWithPath: path))))
             }
@@ -109,27 +170,32 @@ private final class MediaRunner {
                     let pair = try audio.forward(features: f.data, melBins: LFM3AudioFrontend.melBins, frames: f.frames) {
                         try still(path)
                     }
-                    append(pair.audio, marker: 125031)
-                    append(pair.other, marker: 125030)
+                    input.append(pair.audio, marker: 125031)
+                    input.append(pair.other, marker: 125030)
                 } else {
-                    append(try audio.forward(features: f.data, melBins: LFM3AudioFrontend.melBins, frames: f.frames), marker: 125031)
+                    let encoded = try audio.forward(features: f.data, melBins: LFM3AudioFrontend.melBins, frames: f.frames)
+                    if native { question = encoded } else { input.append(encoded, marker: 125031) }
                 }
             } else if let path = request.image {
-                append(try still(path), marker: 125030)
+                input.append(try still(path), marker: 125030)
             }
-            if let path = request.video {
+            if let path = request.video, let frames = request.frames {
                 for (i, frame) in try await sampleFrames(path, count: frames).enumerated() {
-                    ids += tokenizer.encode("Frame \(i + 1): ")
-                    append(try visual(LFM3ImagePreprocess.decodeRGB(frame.0)), marker: 125030)
-                    ids.append(207)
+                    input.ids += tokenizer.encode("Frame \(i + 1): ")
+                    input.append(try visual(LFM3ImagePreprocess.decodeRGB(frame.0)), marker: 125030)
+                    input.ids.append(207)
                     times[index].append(frame.1)
                 }
+            } else if let path = request.video {
+                let movie = try await NativeVideo(path: path, soundtrack: request.soundtrack ?? true)
+                times[index] = movie.times.map(\.seconds)
+                info[index] = try await encode(movie, question: question, suffixCount: suffix.count,
+                                               limit: limit, into: &input)
             }
-            ids += tokenizer.encode(request.prompt)
-            ids += [124900,207,124899,63514,207,124901,124902]
-            lengths.append(ids.count)
-            try batch.submit(id: index, prompt: ids, limit: limit,
-                             media: spans.isEmpty ? nil : MediaFeatures(spans: spans))
+            input.ids += suffix
+            lengths.append(input.ids.count)
+            try batch.submit(id: index, prompt: input.ids, limit: limit,
+                             media: input.spans.isEmpty ? nil : MediaFeatures(spans: input.spans))
         }
         let prepared = ms()
         var output = [[Int]](repeating: [], count: n)
@@ -150,7 +216,8 @@ private final class MediaRunner {
             maxActive = max(maxActive, batch.activeCount)
         }
         return BatchReply(text: try output.map(tokenizer.decode), inputLengths: lengths, generated: output,
-                          sampleTimes: times, tokenTimesMS: tokenTimes,
+                          sampleTimes: times, videoInfo: info.contains(where: { $0 != nil }) ? info : nil,
+                          tokenTimesMS: tokenTimes,
                           preparedMS: prepared, firstTokenMS: first, completedMS: end,
                           maxActive: maxActive, peakMB: measuredPeakMB())
     }

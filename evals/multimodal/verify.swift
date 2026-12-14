@@ -4,6 +4,29 @@ import Foundation
 @testable import MetalEngine
 import Metal
 
+// Exercise both time planes, channel order and the 2x2 merge order independently.
+func verifyVideoPreprocessing() throws {
+    let rgb = (0..<(32 * 64 * 3)).map { UInt8(truncatingIfNeeded: $0 * 13 + $0 / 192) }
+    let next = rgb.map { 255 - $0 }
+    let pair = LFM3ImagePreprocess.packPair(rgb, next, height: 32, width: 64)
+    precondition(pair.tokens == 2)
+    for i in pair.pixels.indices {
+        let row = i / 1536, channel = i / 512 % 3, time = i / 256 % 2
+        let y = row / 2 % 2 * 16 + i / 16 % 16
+        let x = row / 4 * 32 + row % 2 * 16 + i % 16
+        let source = (time == 0 ? rgb : next)[(y * 64 + x) * 3 + channel]
+        precondition(abs(pair.pixels[i] - (Float(source) / 127.5 - 1)) < 1e-6)
+    }
+    for (pairs, available, limit) in [(2, 32000, 8192), (10, 32000, 4096), (192, 32000, 8192), (32, 55, 8192)] {
+        let grid = try LFM3ImagePreprocess.videoGrid(height: 2160, width: 3840, pairs: pairs,
+                                                    availableTokens: available, patchLimit: limit)
+        let cells = grid.height * grid.width / 1024
+        precondition(cells > 0 && cells * pairs <= min(12288, available) && cells * 4 <= limit)
+    }
+    print("temporal patch order and adaptive video budgets passed")
+}
+try verifyVideoPreprocessing()
+
 // Exercise every E2M1 nibble and E4M3 scale, including subnormals, at all
 // supported batch widths. One-hot inputs keep the CPU reference exact.
 // An odd output count checks the second row of the final SIMD group.
@@ -278,3 +301,16 @@ let scale = expected.reduce(0.0) { $0 + Double($1) * Double($1) }
 let relative = sqrt(err / scale)
 print("vision relative L2 error", relative)
 precondition(relative < 0.025)
+
+// Grow and reuse the same scratch pool across an odd FFN tile count,
+// a padded last tile, and a smaller request. No prior pixels may survive.
+let oddCount = 8 * 12 * 1536
+let oddPixels = (0..<oddCount).map { (i: Int) -> Float in
+    let value = (i * 31) % 257 - 128
+    return Float(value) / 128
+}
+let firstOdd = try gpu.forward(pixels: oddPixels, height: 8, width: 12)
+let tail = try gpu.forward(pixels: Array(oddPixels.prefix(6 * 10 * 1536)), height: 6, width: 10)
+let secondOdd = try gpu.forward(pixels: oddPixels, height: 8, width: 12)
+let replay = try gpu.forward(pixels: vector("pixels.bin"), height: 8, width: 8)
+precondition(firstOdd == secondOdd && replay == actual && tail.allSatisfy { $0.isFinite })

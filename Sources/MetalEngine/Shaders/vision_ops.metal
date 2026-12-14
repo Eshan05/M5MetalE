@@ -128,6 +128,34 @@ kernel void vision_conv(device const float *proj [[buffer(0)]],
 }
 
 // Axial 2D RoPE, rotate-half over the head dimension.
+// One SIMD group normalizes and rotates a complete 64-channel head.
+// Preserve the original two 32-lane sums before combining their partials.
+// Lane i owns both members of a rotary pair, so the transform is safe in place.
+kernel void vision_norm_rope64(device float *x [[buffer(0)]],
+                               device const float *weight [[buffer(1)]],
+                               constant uint &heads [[buffer(2)]],
+                               constant uint &width [[buffer(3)]],
+                               constant float &eps [[buffer(4)]],
+                               constant float &theta [[buffer(5)]],
+                               uint tid [[thread_position_in_grid]],
+                               uint lane [[thread_index_in_simdgroup]]) {
+    uint head = tid / 32;
+    uint token = head / heads;
+    uint block = token / 4, within = token % 4;
+    uint base = head * 64 + lane;
+    float a = x[base], b = x[base + 32];
+    float ss = simd_sum(a * a) + simd_sum(b * b);
+    float scale = rsqrt(ss / 64.0f + eps);
+    a = a * scale * weight[lane];
+    b = b * scale * weight[lane + 32];
+    uint pos = lane < 16 ? (block / (width / 2)) * 2 + within / 2
+                         : (block % (width / 2)) * 2 + within % 2;
+    float angle = float(pos) * pow(theta, -2.0f * float(lane % 16) / 32.0f);
+    float c = cos(angle), s = sin(angle);
+    x[base] = a * c - b * s;
+    x[base + 32] = a * s + b * c;
+}
+
 kernel void rope2d(device const float *x [[buffer(0)]],
                    device float *out [[buffer(1)]],
                    constant uint &heads [[buffer(2)]],
@@ -360,4 +388,61 @@ kernel void gelu(device const float *x [[buffer(0)]],
                  device float *out [[buffer(1)]],
                  uint i [[thread_position_in_grid]]) {
     out[i] = 0.5f * x[i] * (1.0f + erf_approx(x[i] * 0.70710678f));
+}
+
+// Match the 128-lane FP32 reduction in rms_norm_rows and round once to BF16.
+// The FFN adds its branch to the residual. Operator normalization leaves x intact.
+template<bool AddBranch>
+inline void norm_pack1024(device float *x, device const float *branch, device const float *weight,
+                          device ushort *packed, uint rows, float eps, uint row, uint tid,
+                          threadgroup float *partial) {
+    const uint base = row * 1024 + tid;
+    if (row >= rows) {
+        for (uint i = 0; i < 8; ++i) packed[base + i * 128] = 0;
+        return;
+    }
+    float v[8], sum = 0;
+    #pragma unroll
+    for (uint i = 0; i < 8; ++i) {
+        uint j = base + i * 128;
+        v[i] = x[j];
+        if constexpr (AddBranch) {
+            v[i] += branch[j];
+            x[j] = v[i];
+        }
+        sum += v[i] * v[i];
+    }
+    sum = simd_sum(sum);
+    uint lane = tid % 32;
+    if (lane == 0) partial[tid / 32] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float inv = rsqrt(simd_sum(lane < 4 ? partial[lane] : 0.0f) / 1024.0f + eps);
+    #pragma unroll
+    for (uint i = 0; i < 8; ++i) {
+        uint bits = as_type<uint>(v[i] * inv * weight[tid + i * 128]);
+        packed[base + i * 128] = ushort((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+    }
+}
+
+kernel void vision_residual_pack(device float *x [[buffer(0)]],
+                                 device const float *branch [[buffer(1)]],
+                                 device const float *weight [[buffer(2)]],
+                                 device ushort *packed [[buffer(3)]],
+                                 constant uint &rows [[buffer(4)]],
+                                 constant float &eps [[buffer(5)]],
+                                 uint row [[threadgroup_position_in_grid]],
+                                 uint tid [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[4];
+    norm_pack1024<true>(x, branch, weight, packed, rows, eps, row, tid, partial);
+}
+
+kernel void vision_operator_pack(device float *x [[buffer(0)]],
+                                 device const float *weight [[buffer(1)]],
+                                 device ushort *packed [[buffer(2)]],
+                                 constant uint &rows [[buffer(3)]],
+                                 constant float &eps [[buffer(4)]],
+                                 uint row [[threadgroup_position_in_grid]],
+                                 uint tid [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[4];
+    norm_pack1024<false>(x, nullptr, weight, packed, rows, eps, row, tid, partial);
 }

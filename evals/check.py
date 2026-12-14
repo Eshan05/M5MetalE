@@ -90,7 +90,7 @@ def prepare(plan, folder):
         if mode == "documents":
             required, optional = {"document","question"}, {"limit"}
         else:
-            required, optional = {"prompt"}, {"limit","wave","image","video","frames"}
+            required, optional = {"prompt"}, {"limit","wave","image","video","frames","soundtrack"}
             for k in ("image","wave","video"):
                 if k in request:
                     request[k] = str((folder / request[k]).resolve(strict=True))

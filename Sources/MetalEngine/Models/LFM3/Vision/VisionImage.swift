@@ -60,6 +60,26 @@ public enum LFM3ImagePreprocess {
     #endif
 
     public static func resizeGrid(height: Int, width: Int) -> (height: Int, width: Int) {
+        resizeGrid(height: height, width: width, minPixels: minPixels, maxPixels: maxPixels)
+    }
+
+    /// Each merged 32x32 cell in a temporal pair consumes one decoder token.
+    /// Share the checkpoint's pixel allowance across the full sampled clip.
+    package static func videoGrid(height: Int, width: Int, pairs: Int,
+                                  availableTokens: Int, patchLimit: Int) throws -> (height: Int, width: Int) {
+        guard height > 0, width > 0, (1...192).contains(pairs),
+              Double(max(width, height)) / Double(min(width, height)) <= 200 else { throw Failure.badImage }
+        let tokens = min(availableTokens / pairs, patchLimit / (mergeSize * mergeSize), 12288 / pairs)
+        guard tokens > 0 else { throw Failure.badPlan }
+        let factor = patchSize * mergeSize
+        let scale = max(1.0, Double(factor) / Double(min(height, width)))
+        let budget = tokens * factor * factor
+        return resizeGrid(height: Int(Double(height) * scale), width: Int(Double(width) * scale),
+                          minPixels: min(budget, 4096 / (2 * pairs)), maxPixels: budget)
+    }
+
+    private static func resizeGrid(height: Int, width: Int, minPixels: Int, maxPixels: Int)
+        -> (height: Int, width: Int) {
         let factor = patchSize * mergeSize
         let scaleUnit = Double(factor)
         let cap = maxPixels / (factor * factor)
@@ -144,7 +164,7 @@ public enum LFM3ImagePreprocess {
     }
 
     /// Bicubic resample of an RGB image stored row-major [height][width][3].
-    static func resizeBicubic(
+    package static func resizeBicubic(
         _ source: [UInt8], width: Int, height: Int, targetWidth: Int, targetHeight: Int
     ) -> [UInt8] {
         let parallel = width * height > maxPixels
@@ -200,6 +220,16 @@ public enum LFM3ImagePreprocess {
             rgb, width: width, height: height,
             targetWidth: targetWidth, targetHeight: targetHeight
         )
+        return packPair(resized, resized, height: targetHeight, width: targetWidth)
+    }
+
+    /// RGB inputs already resized to the same merge-aligned grid. Within
+    /// each patch the checkpoint expects [channel, time, y, x].
+    package static func packPair(_ first: [UInt8], _ second: [UInt8],
+                                 height targetHeight: Int, width targetWidth: Int) -> Prepared {
+        precondition(first.count == targetHeight * targetWidth * 3 && first.count == second.count)
+        precondition(targetHeight.isMultiple(of: patchSize * mergeSize)
+                     && targetWidth.isMultiple(of: patchSize * mergeSize))
         let gridH = targetHeight / patchSize
         let gridW = targetWidth / patchSize
         let channels = 3 * temporalPatch * patchSize * patchSize
@@ -212,16 +242,13 @@ public enum LFM3ImagePreprocess {
                         let patchH = blockH + innerH
                         let patchW = blockW + innerW
                         for channel in 0..<3 {
-                            // A still supplies identical pixels at both temporal offsets.
                             let base = row * channels + channel * temporalPatch * patchSize * patchSize
                             for y in 0..<patchSize {
                                 let src = ((patchH * patchSize + y) * targetWidth + patchW * patchSize) * 3 + channel
                                 for x in 0..<patchSize {
-                                    let value = Float(resized[src + x * 3]) / 127.5 - 1
                                     let index = base + y * patchSize + x
-                                    for time in 0..<temporalPatch {
-                                        pixels[index + time * patchSize * patchSize] = value
-                                    }
+                                    pixels[index] = Float(first[src + x * 3]) / 127.5 - 1
+                                    pixels[index + patchSize * patchSize] = Float(second[src + x * 3]) / 127.5 - 1
                                 }
                             }
                         }

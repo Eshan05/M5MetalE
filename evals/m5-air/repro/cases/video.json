@@ -2,21 +2,25 @@
   {
     "prompt": "What color is the background at the beginning of the video? Answer with only the color.",
     "video": "red-blue.mp4",
+    "frames": 2,
     "limit": 12
   },
   {
     "prompt": "What color is the background at the end of the video? Answer with only the color.",
     "video": "red-blue.mp4",
+    "frames": 2,
     "limit": 12
   },
   {
     "prompt": "What color is the background at the beginning of the video? Answer with only the color.",
     "video": "blue-red.mp4",
+    "frames": 2,
     "limit": 12
   },
   {
     "prompt": "What color is the background at the end of the video? Answer with only the color.",
     "video": "blue-red.mp4",
+    "frames": 2,
     "limit": 12
   }
 ]
