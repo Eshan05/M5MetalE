@@ -6,6 +6,14 @@ import MetalEngine
 // Usage: lfm3-check <token-ids-file> [topK] [--gpu] [--dump <path>]
 
 let args = CommandLine.arguments
+if args.dropFirst().first == "--listen" {
+    do { try await listen(Array(args.dropFirst(2))) }
+    catch {
+        FileHandle.standardError.write(Data("metal listen: \(error)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
 if args.dropFirst().first == "--agent-worker" {
     do { try runAgentWorker() }
     catch { FileHandle.standardError.write(Data("Agent worker failed: \(error)\n".utf8)); exit(1) }

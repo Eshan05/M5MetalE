@@ -315,7 +315,7 @@ public final class LFM3AudioEncoder {
         try linear(input, tokens: positions, name)
     }
 
-    private func downsample(_ features: [Float], melBins: Int, frames: Int) throws -> (values: [Float], tokens: Int) {
+    func downsample(_ features: [Float], melBins: Int, frames: Int) throws -> (values: [Float], tokens: Int) {
         let p = Self.downsamplePrefix
         var h = features
         var height = melBins, width = frames, channels = 1
@@ -352,28 +352,37 @@ public final class LFM3AudioEncoder {
 
     // MARK: - Blocks
 
-    private func shortConv(_ x: [Float], tokens: Int, _ prefix: String) throws -> [Float] {
+    final class AudioState {
+        var position = 0
+        var history = [String: [Float]]()
+    }
+
+    private func shortConv(_ x: [Float], tokens: Int, _ prefix: String, state: AudioState?) throws -> [Float] {
         let d = config.hidden
-        let proj = try linear(x, tokens: tokens, prefix + ".in_proj")
+        let prior = state?.history[prefix] ?? []
+        let start = prior.count / (3*d)
+        let current = try linear(x, tokens: tokens, prefix + ".in_proj")
+        let proj = prior.isEmpty ? current : prior + current
         let kernel = try tensor(prefix + ".conv.weight")   // [D, 1, K]
         let k = config.convKernel
+        state?.history[prefix] = Array(proj.suffix((k-1)*3*d))
         var y = [Float](repeating: 0, count: tokens * d)
         for t in 0..<tokens {
             for ch in 0..<d {
                 var acc: Float = 0
-                for kk in 0..<k where t - kk >= 0 {
-                    let b = proj[(t - kk) * 3 * d + ch]
-                    let v = proj[(t - kk) * 3 * d + 2 * d + ch]
+                for kk in 0..<k where t + start - kk >= 0 {
+                    let b = proj[(t + start - kk) * 3 * d + ch]
+                    let v = proj[(t + start - kk) * 3 * d + 2 * d + ch]
                     acc += kernel[ch * k + (k - 1 - kk)] * b * v
                 }
-                y[t * d + ch] = acc * proj[t * 3 * d + d + ch]
+                y[t * d + ch] = acc * proj[(t + start) * 3 * d + d + ch]
             }
         }
         return try linear(y, tokens: tokens, prefix + ".out_proj")
     }
 
     private func attention(
-        _ x: [Float], tokens: Int, _ prefix: String, rotary: [(cos: [Float], sin: [Float])]
+        _ x: [Float], tokens: Int, _ prefix: String, state: AudioState?, rotary: [(cos: [Float], sin: [Float])]
     ) throws -> [Float] {
         let hd = config.headDim
         let heads = config.heads, kv = config.kvHeads
@@ -383,20 +392,28 @@ public final class LFM3AudioEncoder {
         Self.rotate(&q, heads: heads, headDim: hd, rotary: rotary)
         Self.rotate(&k, heads: kv, headDim: hd, rotary: rotary)
 
+        let oldK = state?.history[prefix + ".k"] ?? []
+        let oldV = state?.history[prefix + ".v"] ?? []
+        let start = oldK.count / (hd * kv)
+        let keep = (config.slidingWindow - 1) * hd * kv
+        let keysWithHistory = oldK.isEmpty ? k : oldK + k
+        let valuesWithHistory = oldV.isEmpty ? v : oldV + v
+        state?.history[prefix + ".k"] = Array(keysWithHistory.suffix(keep))
+        state?.history[prefix + ".v"] = Array(valuesWithHistory.suffix(keep))
         let group = heads / kv
         let scale = 1 / sqrtf(Float(hd))
         let width = vDSP_Length(hd)
-        var scores = [Float](repeating: 0, count: min(tokens, config.slidingWindow))
+        var scores = [Float](repeating: 0, count: min(tokens + start, config.slidingWindow))
         var out = [Float](repeating: 0, count: tokens * heads * hd)
         q.withUnsafeBufferPointer { queries in
-            k.withUnsafeBufferPointer { keys in
-                v.withUnsafeBufferPointer { values in
+            keysWithHistory.withUnsafeBufferPointer { keys in
+                valuesWithHistory.withUnsafeBufferPointer { values in
                     out.withUnsafeMutableBufferPointer { output in
                         for h in 0..<heads {
                             let kvh = h / group
                             for t in 0..<tokens {
-                                let first = max(0, t - config.slidingWindow + 1)
-                                let count = t - first + 1
+                                let first = max(0, t + start - config.slidingWindow + 1)
+                                let count = t + start - first + 1
                                 let row = (t * heads + h) * hd
                                 let query = queries.baseAddress! + row
                                 var maximum = -Float.infinity
@@ -480,36 +497,50 @@ public final class LFM3AudioEncoder {
         let downsampled = try downsample(features, melBins: melBins, frames: frames)
         // Keep short clips on the low-overhead CPU path. The measured Metal
         // path covers 64 to 256 encoder tokens, independent of transcript or prompt.
-        if canUseTensorOps, (64...256).contains(downsampled.tokens) {
+        if let accelerator = accelerator(for: downsampled.tokens) {
             do {
-                let accelerator = try tensorOps ?? AudioTensorOps(store: store)
-                tensorOps = accelerator
                 return try encode(downsampled, using: accelerator)
             } catch {
-                // Restart from the FP32 downsampler output on unsupported
-                // devices, unsupported weights, or a failed Metal submission.
-                tensorOps = nil
-                canUseTensorOps = false
+                disableAccelerator()
             }
         }
         return try encode(downsampled, using: nil)
     }
 
-    private func encode(
-        _ ds: (values: [Float], tokens: Int), using accelerator: AudioTensorOps?
+    func accelerator(for tokens: Int) -> AudioTensorOps? {
+        guard canUseTensorOps, (64...256).contains(tokens) else { return nil }
+        do {
+            if tensorOps == nil { tensorOps = try AudioTensorOps(store: store) }
+            return tensorOps
+        } catch {
+            disableAccelerator()
+            return nil
+        }
+    }
+
+    func disableAccelerator() {
+        tensorOps = nil
+        canUseTensorOps = false
+    }
+
+    func encode(
+        _ ds: (values: [Float], tokens: Int), using accelerator: AudioTensorOps?, state: AudioState? = nil
     ) throws -> (values: [Float], tokens: Int) {
         var h = ds.values
         let tokens = ds.tokens
         let d = config.hidden
-        let rotary = LFM3Model.ropeTable(
-            headDim: config.headDim, theta: config.ropeTheta, partialRotary: 1, positions: tokens
+        let start = state?.position ?? 0
+        let table = LFM3Model.ropeTable(
+            headDim: config.headDim, theta: config.ropeTheta, partialRotary: 1, positions: start + tokens
         )
+        let rotary = start == 0 ? table : Array(table.suffix(tokens))
+        state?.position += tokens
         for (i, kind) in config.layerTypes.enumerated() {
             let p = "\(Self.encoderPrefix)layers.\(i)"
             let normed = try rms(h, p + ".operator_norm.weight")
             let op = kind == "conv"
-                ? try shortConv(normed, tokens: tokens, p + ".conv")
-                : try attention(normed, tokens: tokens, p + ".self_attn", rotary: rotary)
+                ? try shortConv(normed, tokens: tokens, p + ".conv", state: state)
+                : try attention(normed, tokens: tokens, p + ".self_attn", state: state, rotary: rotary)
             for j in 0..<(tokens * d) { h[j] += op[j] }
             let ffnIn = try rms(h, p + ".ffn_norm.weight")
             let prefix = p + ".feed_forward"

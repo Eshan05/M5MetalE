@@ -1,5 +1,9 @@
 // swift-tools-version: 6.0
 import PackageDescription
+import Foundation
+
+let microphonePlist = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("Sources/Runtime/Microphone.plist").path
 
 let package = Package(
     name: "MetalEngine",
@@ -18,7 +22,12 @@ let package = Package(
         .executableTarget(
             name: "lfm3-check",
             dependencies: ["MetalEngine"],
-            path: "Sources/Runtime"
+            path: "Sources/Runtime",
+            exclude: ["Microphone.plist"],
+            linkerSettings: [.unsafeFlags([
+                "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                "-Xlinker", microphonePlist
+            ])]
         ),
     ]
 )

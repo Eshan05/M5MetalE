@@ -19,12 +19,24 @@ inline void compute_projection(device bfloat *input, device bfloat *weights, dev
     op.run(a,b,c);
 }
 
-template<int M, int N>
+template<int M, int N, int Band = 0>
 inline void compute_fused_swiglu(device bfloat *input, device bfloat *up, device bfloat *gate,
                                device bfloat *output, constant uint &inputWidth, constant uint &outputWidth,
                                constant uint &rowTiles, uint tile) {
     int k = int(inputWidth), n = int(outputWidth);
-    uint row = tile % rowTiles, column = tile / rowTiles;
+    uint row, column;
+    if constexpr (Band > 0) {
+        // Keep a band of activation rows hot across columns. The last
+        // band contains only real tiles, including the padded tail tile.
+        uint size = Band * (outputWidth / N);
+        uint first = tile / size * Band;
+        uint height = min(uint(Band), rowTiles - first);
+        row = first + tile % size % height;
+        column = tile % size / height;
+    } else {
+        row = tile % rowTiles;
+        column = tile / rowTiles;
+    }
     auto a = tensor(input + row * M * k, dextents<int,2>{k,M}, array<int,2>{1,k});
     auto b1 = tensor(up + column * N * k, dextents<int,2>{k,N}, array<int,2>{1,k});
     auto b3 = tensor(gate + column * N * k, dextents<int,2>{k,N}, array<int,2>{1,k});
@@ -68,4 +80,16 @@ kernel void depth_fused_swiglu(device bfloat *input, device bfloat *up, device b
                                device bfloat *output, constant uint &inputWidth, constant uint &outputWidth,
                                constant uint &rowTiles, uint tile [[threadgroup_position_in_grid]]) {
     compute_fused_swiglu<16, 16>(input, up, gate, output, inputWidth, outputWidth, rowTiles, tile);
+}
+
+// M5 vision FFN. Each SIMD group owns a 32x32 tile of both projections.
+// Nothing between the two matmuls and the BF16 store goes through device buffers.
+kernel void vision_fused_swiglu(device bfloat *input, device bfloat *up, device bfloat *gate,
+                                device bfloat *output, constant uint &inputWidth, constant uint &outputWidth,
+                                constant uint &rowTiles, uint group [[threadgroup_position_in_grid]],
+                                uint laneGroup [[simdgroup_index_in_threadgroup]],
+                                uint groups [[simdgroups_per_threadgroup]]) {
+    uint tile = group * groups + laneGroup;
+    if (tile >= rowTiles * (outputWidth / 32)) return;
+    compute_fused_swiglu<32, 32, 32>(input, up, gate, output, inputWidth, outputWidth, rowTiles, tile);
 }

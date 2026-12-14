@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project-local LFM3 Omni text runtime."""
+"""Project-local LFM3 Omni runtime."""
 import argparse
 import contextlib
 import json
@@ -73,6 +73,7 @@ def conversation(worker, args):
                 return
             if line.strip() == "/reset":
                 history.clear()
+                worker.close()
                 continue
             if not line.strip():
                 continue
@@ -128,6 +129,10 @@ def benchmark(worker, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
+    listen = actions.add_parser("listen", help="transcribe one utterance from raw PCM or the microphone",
+                                description="Read up to 20 s of raw 16 kHz mono signed 16-bit little-endian PCM on stdin.")
+    listen.add_argument("--mic", action="store_true", help="use the default mic, press Return to finish")
+    listen.add_argument("--final-only", action="store_true", help="skip provisional transcripts on stderr")
     for name, description in [("run", "generate once from a prompt or stdin"),
                               ("chat", "keep an in-memory conversation"),
                               ("serve", "start a local OpenAI-compatible text endpoint"),
@@ -141,6 +146,8 @@ def main():
                             help="Experimental M5 four-row NVFP4 down and vocabulary projections")
         if name == "serve":
             cmd.add_argument("--port", type=int, default=8080)
+            cmd.add_argument("--prefix-cache-mib", type=int, default=64,
+                             help="Inactive prefix budget in MiB (0–4096, default 64)")
             continue
         cmd.add_argument("--max-tokens", type=int, default=128 if name == "bench" else 2048)
         if name == "bench":
@@ -153,6 +160,15 @@ def main():
     args = parser.parse_args()
     if not WORKER.is_file():
         parser.error("Build first with swift build -c release --product lfm3-check")
+    if args.command == "listen":
+        if args.mic != sys.stdin.isatty():
+            parser.error("Use --mic in a terminal, or pipe raw 16 kHz mono s16le PCM without --mic.")
+        flags = ["--listen"]
+        if args.mic:
+            flags.append("--mic")
+        if args.final_only:
+            flags.append("--final-only")
+        os.execv(WORKER, [str(WORKER), *flags])
     flags = ["--prepared"]
     if args.head == "nvfp4":
         flags.append("--fast-head")
@@ -161,6 +177,9 @@ def main():
     if args.four_rows:
         flags.append("--four-rows")
     if args.command == "serve":
+        if not 0 <= args.prefix_cache_mib <= 4096:
+            parser.error("Use 0–4096 MiB for the prefix cache")
+        flags.append(f"--prefix-cache-mib={args.prefix_cache_mib}")
         key = os.environ.pop("METALENGINE_KEY", "")
         if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
             parser.error("Set METALENGINE_KEY to a random token of at least 32 printable ASCII characters")
@@ -180,7 +199,8 @@ def main():
         parser.error("Use 1–32768 tokens and a positive number of runs")
     if args.command == "run" and args.prompt is None and sys.stdin.isatty():
         parser.error("Provide a prompt or pipe text on stdin")
-    with contextlib.closing(Worker(*flags, "--stats")) as worker:
+    # Chat is one linear history. Bench and run never park prompts.
+    with contextlib.closing(Worker(*flags, "--stats", "--prefix-cache-mib=0")) as worker:
         worker.start()
         if args.command == "bench":
             benchmark(worker, args)
