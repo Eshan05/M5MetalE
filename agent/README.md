@@ -59,7 +59,8 @@ Each row includes prompt length, tokens reused, elapsed time from writing the re
 out=$(mktemp -d "$HOME/Dump/Scratch/metal-prefix-check.XXXXXXXX")
 b=.build/release
 cp -R "$b/MetalEngine_MetalEngine.bundle" "$out/"
-swiftc -O -swift-version 6 -package-name metal_engine -I "$b/Modules" \
+pkg=$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_]/_/g')
+swiftc -O -swift-version 6 -package-name "$pkg" -I "$b/Modules" \
   evals/opencode/CheckPrefixes.swift "$b"/MetalEngine.build/*.swift.o \
   -framework ImageIO -framework CoreGraphics -o "$out/check"
 "$out/check"

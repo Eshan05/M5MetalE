@@ -20,7 +20,8 @@ this separate check from the package root with the recorded checkpoint.
 swift build -c release --product lfm3-check
 r=$(swift build -c release --show-bin-path)
 out=$(mktemp -d "$HOME/Dump/Scratch/tokenizer-check.XXXXXXXX")
-swiftc -package-name metal_engine -swift-version 6 -O -I "$r/Modules" \
+pkg=$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_]/_/g')
+swiftc -package-name "$pkg" -swift-version 6 -O -I "$r/Modules" \
   evals/long-context/verify_tokenizer.swift "$r"/MetalEngine.build/*.swift.o \
   -framework ImageIO -framework CoreGraphics -o "$out/verify"
 gzip -dc evals/long-context/cases.json.gz | "$out/verify"

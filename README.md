@@ -6,6 +6,8 @@ MetalEngine runs text, images, video and speech on Apple Silicon in Swift with c
 
 On a **24 GB M5 MacBook Air**, MetalEngine delivered **115.5 tokens/s** in the CLI, **333.8 tokens/s** across four simultaneous requests and **92.7 tokens/s** over 15 minutes of cached 32K decoding.
 
+[Resuming a cached 32K conversation](#conversation-reuse) took **101 ms** to the first generated event, **156× faster** than processing the conversation again.
+
 [Quick start](#quick-start) · [Benchmarks](#results-on-the-m5-air) · [API](docs/USAGE.md#local-text-api) · [OpenCode](agent/README.md) · [Architecture](#inside-the-engine)
 
 ## MetalEngine vs Ollama
@@ -25,14 +27,21 @@ Both engines used the same LFM3 Omni checkpoint on the same Mac. The [benchmark 
 
 ## MetalEngine vs MLX-VLM
 
-At 32K context, MetalEngine generated **96 tokens per second** with a peak worker footprint under **2 GB** on the same M5 Air.
+MetalEngine delivered the first token and finished the response sooner in **6 of 6 [paired streaming trials](evals/m5-air/mlx-vlm-32k/)** on the same 32K code review. It saved **2.47 seconds per response** on average and used **67.7% less peak worker memory**.
+
+| Streaming · 32,585 input tokens → 128 output tokens | MetalEngine | MLX-VLM | Difference |
+|---|---:|---:|---:|
+| Median time to first token | **14.54 s** | 16.37 s | **11.2% less time** |
+| Mean time to complete response | **15.83 s** | 18.30 s | **13.5% less time** |
+| Peak worker memory | **1.63 GB** | 5.04 GB | **67.7% lower** |
+
+The separate [text benchmark](docs/PERFORMANCE.md#text-generation-against-mlx-vlm) covers prompts from 29 to 32,585 tokens.
 
 | LFM3 Omni · 128 output tokens | MetalEngine | MLX-VLM | Difference |
 |---|---:|---:|---:|
 | Text decode, 29–2,049 input tokens | **103.7 tok/s** | 82.7 tok/s | **25.3% higher** |
 | Code review, 2,049 input tokens → 128 output tokens | **1.79 s** | 2.43 s | **26.4% less time** |
 | Text decode, 32,585 input tokens | **96.0 tok/s** | 66.5 tok/s | **44.4% higher** |
-| Peak worker memory, 32,585 input tokens | **1.81 GB** | 5.04 GB | **64% lower** |
 
 > [!NOTE]
 > [BaseRT](https://github.com/basecompute/baseRT/blob/main/docs/guides/converting.md#supported-architectures) does not currently support LFM3 Omni.
@@ -60,11 +69,17 @@ swift build -c release --product lfm3-check
 
 ## Results on the M5 Air
 
-[Benchmark data](evals/m5-air/) · [Model digest](evals/long-context/manifest.json) · [Measurement methods](docs/PERFORMANCE.md) · [GPU profile](evals/m5-air/profile/)
+[Reproduce and compare](evals/benchmarks/) · [Benchmark data](evals/m5-air/) · [Model digest](evals/long-context/manifest.json) · [Measurement methods](docs/PERFORMANCE.md) · [GPU profile](evals/m5-air/profile/)
 
 ### Energy efficiency
 
-Across 24 warm text requests per engine, MetalEngine used **27.0% less energy per output token than Ollama** and **15.4% less than MLX-VLM**, including prompt processing.
+On average, MetalEngine used about half as much energy as Ollama to answer questions about images, whether typed or spoken. Measurements include prompt processing across 24 warm text requests, 12 image questions and 12 spoken questions with images per engine.
+
+| Estimated energy savings | vs Ollama | vs MLX-VLM |
+|---|---:|---:|
+| Per output token | **27.0%** | **15.4%** |
+| Per image answer | **52.0%** | **3.5%** |
+| Per spoken question with an image | **51.5%** | **4.9%** |
 
 ![Estimated GPU, DRAM and CPU energy on the M5 Air. MetalEngine, MLX-VLM and Ollama used 170.73, 201.88 and 233.95 mJ per text token, 15.28, 15.83 and 31.86 J per image answer, and 19.64, 20.65 and 40.48 J per spoken question with an image.](evals/m5-air/energy.svg)
 
@@ -95,6 +110,17 @@ MetalEngine finished all eight requests sooner. The same client sent four prompt
 | Eight OpenCode file tasks, including startup | **11.26 s**, 8/8 passed | 12.23 s, 8/8 passed on Ollama |
 
 The CLI defaults to the NVFP4 output head. Choose `--head bf16` for the checkpoint’s original projection. The [native scheduler](docs/USAGE.md#concurrent-decoding) batches independent requests. The HTTP server handles one completion at a time.
+
+### Conversation reuse
+
+A 64 MiB prefix cache lets MetalEngine resume a long chat after an unrelated question or reuse a shared system prompt. Each cached reply matched its uncached counterpart exactly.
+
+| 32K prompt · mean time to first generated event | Cache off | Cache on | Speedup |
+|---|---:|---:|---:|
+| Resume a conversation | 15.86 s | **101 ms** | **156×** |
+| Reuse a shared system prompt | 16.20 s | **296 ms** | **55×** |
+
+[Two paired runs per workload](evals/m5-air/prefix-cow.csv) · [Cache behavior and replay](agent/README.md#prefix-replay)
 
 ### Images, audio and memory
 
@@ -133,7 +159,7 @@ Watch the transcript update as you speak. Press Return to finish. MetalEngine wr
 ./metal listen --mic > transcript.txt
 ```
 
-Across four clips replayed at speaking speed, the median delay from the end of a word until it appeared and stopped changing was **400 ms**. The median time to finalize was **143 ms**.
+Across four clips replayed at speaking speed, words stabilized **58.3% sooner** and the final transcript arrived **53.3% sooner** after the last audio packet.
 
 | Median latency on the M5 Air | Previous MetalEngine | Current MetalEngine |
 |---|---:|---:|
@@ -147,7 +173,7 @@ Both builds matched all 54 reference words in both passes. A separate [proper-na
 
 ### Speech generation
 
-MetalEngine streamed the first playable audio sooner in **24 of 24** paired trials with matched prompts and frame budgets.
+MetalEngine streamed the first playable audio sooner in **24 of 24** paired trials with matched prompts and frame budgets. Compared with Ollama, p95 time to first audio fell **43.4%** and synthesis throughput rose **11.1%**.
 
 ![Median and p95 time to first playable audio. MetalEngine delivered the first chunk in 53 ms at the median and 71 ms at p95, compared with 74 and 126 ms for Ollama.](evals/m5-air/speech.svg)
 
