@@ -1,10 +1,27 @@
 """Offline failure paths for hosted CI. No model, Metal or macOS imports."""
 import json
 import unittest
-from results import RELEASE, compare_requests, published, regressions, release_failures
+from results import AIR, http_queue, http_admission, lines, RELEASE, compare_requests, published, regressions, release_failures
 
 
 class Gates(unittest.TestCase):
+    def test_http_coverage_and_parity(self):
+        path = AIR / "second-pass/http"
+        queue = lines(path / "pressure.jsonl")
+        admissions = lines(path / "admission.jsonl")
+        metrics, checks = {}, {}
+        http_queue(queue, metrics, checks)
+        http_admission(admissions, metrics)
+        self.assertIn("http.sampled.endColor", checks)
+        self.assertIn("http.continuous.four.burstTPS", metrics)
+        with self.assertRaises(ValueError):
+            http_admission(admissions[:-1], metrics)
+        with self.assertRaises(ValueError):
+            http_queue(queue[:-1], metrics, checks)
+        queue[0]["rows"][0]["digest"] = "mismatch"
+        with self.assertRaises(ValueError):
+            http_queue(queue, metrics, checks)
+
     def test_published_sources(self):
         ref = published()
         self.assertEqual(round(ref["metal.32k.sustained.rate"], 2), 92.73)
@@ -45,7 +62,7 @@ class Gates(unittest.TestCase):
         from published import ROOT, check_claims
         readme = (ROOT / "README.md").read_text()
         check_claims(readme)
-        for old in ("333.8 tokens/s", "1.40 s", "44.4% higher", "400 ms", "107.00 mJ",
+        for old in ("326 tok/s", "93.4% shorter", "19–45% lower", "148 ms", "333.8 tokens/s", "1.40 s", "44.4% higher", "400 ms", "107.00 mJ",
                     "156×", "55×", "15.83 s", "67.7%", "52.0%", "58.3%", "43.4%"):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 check_claims(readme.replace(old, "999", 1))

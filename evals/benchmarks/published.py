@@ -5,7 +5,7 @@ from statistics import mean, median
 import json
 import re
 from pathlib import Path
-from results import AIR, RELEASE, live, lines, published
+from results import AIR, RELEASE, http_admission, http_queue, live, lines, published
 
 ROOT = AIR.parents[1]
 
@@ -93,8 +93,33 @@ def check_claims(readme):
 
     def sentence(prefix, *values):
         line, = [s for s in readme.splitlines() if s.startswith(prefix)]
-        if not all(value in line for value in values):
+        if not all(value in line.replace("**", "") for value in values):
             raise ValueError(f"README mismatch on {prefix}, expected {values}")
+
+    second = AIR / "second-pass"
+    http = {}
+    packaged = lines(second / "http/packaged.jsonl")
+    http_queue(packaged, http, {})
+    if any(row["tokens"] != 96 for r in packaged if r["case"] == "four" for row in r["rows"]):
+        raise ValueError("Expected 96 generated tokens per HTTP client")
+    http_admission(lines(second / "http/admission.jsonl"), http)
+    sentence("| [Continuous HTTP batching", "96 tokens each", f"{http['http.continuous.four.burstTPS']:.0f} tok/s combined")
+    sentence("`./metal serve` batches", f"{http['http.continuous.four.lastFirstMS']:,.0f} ms",
+             f"{http['http.serial.four.lastFirstMS']:,.0f} ms")
+    whole, adaptive = (http[f"http.admission.{arm}.maxGapMS"] for arm in ("whole", "adaptive"))
+    sentence("| [Adaptive admission", f"{1-adaptive/whole:.1%} shorter", f"{whole:,.0f} → {adaptive:,.0f} ms")
+    with (second / "features/integrated/features.csv").open() as f:
+        trials = [row for row in csv.DictReader(f) if int(row["round"]) >= 0]
+    cases = {r["case"] for r in trials}
+    def first_ms(case, arm):
+        times = [float(r["first_ms"]) for r in trials if r["case"] == case and r["arm"] == arm]
+        if len(times) != 6:
+            raise ValueError(f"Incomplete visual timings for {case} {arm}")
+        return median(times)
+    if len(cases) != 8:
+        raise ValueError("Expected eight visual workloads")
+    savings = [1-first_ms(case, "repeat")/first_ms(case, "off") for case in cases]
+    sentence("| [Visual caching", f"{min(savings)*100:.0f}–{max(savings):.0%} lower")
 
     sentence("On a **", *(f"{ref[key]:.1f} tokens/s" for key in
                           ("metal.cli.nvfp4.tok_s", "metal.burst-nv.tok_s", "metal.32k.sustained.rate")))

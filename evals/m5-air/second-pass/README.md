@@ -1,27 +1,33 @@
-# M5 Air experiment tracker
+# M5 Air optimization roadmap
 
-| # | Idea | Decision | What to check next |
-|---|---|---|---|
-| 1 | Generalized batched INT8 attention | Keep on M5 for eligible 2–4 row batches | [Results and replay](batch/). Admission still dominates some token gaps. |
-| 2 | Controlled thermal profiling and forced-token replay | Queued | Compare identical token histories alongside free generation. |
-| 3 | Cooperative-input TensorOps | Keep the staged kernel | [Direct input](GREENS.md#3-direct-cooperative-input) took 1.47–2.05× as long across six comparisons. |
-| 4 | Certified BF16 vocabulary selection | Investigate greedy selection | [Filtered BF16](GREENS.md#4-bf16-vocabulary-selection) matched 56/56 winners with lower GPU time than full BF16. A numerical certificate remains open. |
-| 5 | Stateful streaming audio input | [Integrated for live input](../../../docs/USAGE.md#live-transcription) | [192 parity checks](GREENS.md#5-streaming-audio-encoding) passed. Less work remained at end of input, with more total work. |
-| 6 | SIMD-distributed softmax | Park | Small win through 8K. The 32K screen failed. |
-| 7 | Lossless INT8 KV compression | Keep as a memory experiment | Compression varies sharply by layer. Evaluate cold or inactive keys first if memory pressure warrants it. |
-| 8 | Adaptive energy-aware scheduling | Deferred by request | No changes or experiments. |
-| 9 | Concurrent GPU execution | Park | The small gains depend on dispatch order. Keep the serial default. |
-| 10 | GPU-resident media handoff | Queued | Profile the projector-to-embedding copy and synchronization first. |
+Work in numerical order. Compare each candidate with the current default and isolate its contribution before combining changes. A result can close an experiment even when the default wins.
+
+| Order | Experiment | Decision to make | Status |
+|---:|---|---|---|
+| 1 | Fused NVFP4 vocabulary projection and argmax | Does greedy selection save time at fixed row layout with identical winners, scores, suppression and ties? | [Keep default](head/) · best candidate saved 0.31% at the head |
+| 2 | Final-layer redundant computation elimination | Can prompt processing skip unused rows while preserving convolution history and exact next-turn logits? | [Experimental](tail/) · 4K saved 3.82%, 32K mixed |
+| 3 | Native Metal 4 submission | Compare identical shaders and work with the current queue. Measure CPU encoding, GPU gaps and wall time. | [Keep default](submit/) · 0.44–0.58% lower paired decode time |
+| 4 | Combined GPU-resident generation | Revisit [queued decoding](../energy/fused.md) with the preceding results. Check stop, cancellation, resume and p95 gaps. | [Keep default](resident/) · 99.56 tok/s near 32K in short trials, +0.95% across 15 minutes, slower early exit |
+| 5 | Multimodal feature caching | Bound storage per session. Measure [repeated media](../experiments/) and cold misses, including changed frames, timestamps and audio. | [Opt-in](features/) · 18–45% lower median time to first ID on repeat requests |
+| 6 | Continuous HTTP batching with adaptive admission | Interleave prompt work with active streams. Measure per-client gaps, fairness, cancellation and aggregate throughput. | [Default](http/) · four concurrent requests, 256-token slices during decode |
+| 7 | Exact full-prompt state reuse | Verify identical retries, next-token state, policy changes and isolation across conversations. | Next |
+| 8 | Cost-aware speculative execution | Beat [adaptive lookup](../speculation/) including verification and rollback time without worse tail gaps. | Queued |
+| 9 | Adaptive thermal and memory scheduling | Compare fixed and adaptive policies under sustained load and memory pressure. | Queued |
+| 10 | Shared-prefix attention across concurrent requests | Vary verified overlap from zero to 95%. Preserve independent suffixes and outputs. | Queued |
+| 11 | Persistent prefix checkpoints | Compare restore cost with cold recomputation, check compatibility and bound storage. | Queued |
+| 12 | GPU-native stochastic sampling | Verify seeded replay, distribution, suppression and latency against a matched reference. | Queued |
+
+Use the [M5 measurement protocol](../../../docs/M5-AIR-TUNING-BRIEF.md#measurement-protocol). Report isolated timings separately from application throughput. Keep the default when the evidence is inconclusive.
 
 Earlier experiments include [speculative verification](../speculation/README.md), [attention changes](../attention/README.md), and [tile search](../tile-search/README.md). The [hardware brief](../../../docs/M5-AIR-TUNING-BRIEF.md) covers prior choices across the runtime.
 
-## Results on the 24 GB M5 Air
+## Historical results on the 24 GB M5 Air
 
-### 1. Batched INT8 attention
+### Batched INT8 attention
 
 The [new path](../../../Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift) improved steady decode in 64 of 68 paired trials. Median paired gains ranged from 1.95% to 5.61% across the measured runs. Four requests through the scheduler gained 1.95% on short inputs. With cancellation and queue refill the gain fell to 0.99% and three streams had slightly longer p95 gaps. The next bottleneck to examine there is prompt admission. [Raw runs, parity checks and replay](batch/).
 
-### 3–5. Follow-up experiments
+### Cooperative inputs, BF16 selection and streaming audio
 
 [Methods, results and replay](GREENS.md) cover direct weight unpacking, BF16 vocabulary selection and streaming audio. Run `python3 -B evals/m5-air/second-pass/greens.py` from the checkout root to verify the saved measurements. The earlier [block-wise softmax and weight entropy tests](blocked/) also have a standalone replay. Block size four saved too little at 32K to justify a change.
 
@@ -29,7 +35,7 @@ The [new path](../../../Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift) impr
 
 The three experiments below leave the runtime untouched. All timed Metal samples reported nominal thermal state. The machine started on AC with Low Power Mode off. These are isolated screens. They establish neither full-response speed nor sustained thermal behavior. Timing changes are medians of paired time ratios, with negative values indicating less time.
 
-### 6. SIMD-distributed softmax
+### SIMD-distributed softmax
 
 [Lanes.swift](Lanes.swift) compiles the current grouped INT8 shader and two variants in safe math mode. Each four-lane subgroup assigns one lane to each query head. The first variant broadcasts only the update factors. The second also keeps the running maximum and denominator distributed until the end. Every lane still accumulates its four output components.
 
@@ -44,7 +50,7 @@ Two seeded input distributions, eight lengths including partial tiles, three var
 
 Even at 8K, six times the per-dispatch saving is only 0.027–0.029 ms per token. This extrapolation falls well short of the proposed 0.2 ms threshold. [Input A](lanes-a.csv) · [Input B](lanes-b.csv)
 
-### 7. Lossless key and value compression
+### Lossless key and value compression
 
 [KV.swift](KV.swift) filled real INT8 caches using the three 32,640-token [fixtures](../../long-context/manifest.json) for incident handoff, code review and fiction. All six full-attention layers contributed. [kv.py](kv.py) checked keys and values separately, including their half scales. Only aggregate sizes are saved in [kv.csv](kv.csv). Prefix bytes never go to disk.
 
@@ -59,7 +65,7 @@ Both zlib layouts round-tripped the original bytes, including scales, in indepen
 
 At the historical 122.9 GB/s read probe, 21.8 MB corresponds to about 0.18 ms before any decoding costs, assuming every avoided byte would otherwise have reached DRAM. No streaming GPU codec, active cache replacement, process footprint reduction or speed gain has been demonstrated. A CPU zlib round trip per token would add work. Inactive storage is the more plausible application.
 
-### 9. Independent GPU dispatches
+### Independent GPU dispatches
 
 [Overlap.swift](Overlap.swift) uses the production fused gate/up TensorOps shader with real weights from layers 0, 12 and 23, and seeded activations. Pair it with a different layer's single-token down projection or with the grouped INT8 attention stage at 8K/32K. The dispatches have disjoint writable buffers. Compare serial and concurrent compute encoders for identical launch orders in one command buffer. Concurrent mode permits overlap. Timestamps alone cannot establish simultaneous execution.
 

@@ -9,26 +9,33 @@ py=$PWD/.venv-ref/bin/python
 export BENCHMARK_WORK="$out/experiments"
 mkdir "$BENCHMARK_WORK"
 bash evals/benchmarks/prefill.sh "$mode" "$out" "$3"
-for scorer in attention ffn profile tile-search second-pass second-pass/batch; do
+for scorer in attention ffn profile tile-search second-pass second-pass/batch second-pass/head second-pass/tail second-pass/submit second-pass/resident second-pass/features; do
     python3 -B "$a/$scorer/score.py"
 done
+python3 -B "$a/second-pass/resident/score_soak.py"
 python3 -B "$a/energy/score_energy.py"
 python3 -B "$a/second-pass/blocked/score.py" "$a/second-pass/blocked/"{first,second}.csv
 python3 -B "$a/second-pass/greens.py"
 python3 -B "$a/speculation/score.py" "$a/speculation/trials/"*.jsonl.gz
-for script in tile-search/replay second-pass/{replay,greens,batch/replay,blocked/replay} experiments/replay; do
+for script in tile-search/replay second-pass/{replay,greens,batch/replay,blocked/replay,head/replay,tail/replay,submit/replay,resident/replay,features/replay} experiments/replay; do
     bash -n "$a/$script.sh"
 done
 
 # Check patch chains against the same layout used by the drivers.
+git apply --check "$a/second-pass/tail/last-layer.patch"
+git apply --check "$a/second-pass/submit/adapter.patch"
 mkdir patch-test
+cp -R Sources Package.swift patch-test/
+(cd patch-test && git apply "$a/second-pass/submit/adapter.patch" &&
+    cp "$a/second-pass/submit/Queue.swift" Sources/MetalEngine/ &&
+    git apply --check "$a/second-pass/resident/resident.patch")
 for patch in double down final; do
     git apply --check --unidiff-zero "$a/tile-search/$patch.patch"
 done
-cp -R Sources patch-test/
 (cd patch-test && git apply --unidiff-zero "$a/tile-search/final.patch" &&
     git apply --check --unidiff-zero "$a/tile-search/select.patch")
-cp Sources/Runtime/MediaBatch.swift patch-test/main.swift
+(cd patch-test && git apply --reverse "$a/second-pass/features/cache.patch")
+cp patch-test/Sources/Runtime/MediaBatch.swift patch-test/main.swift
 cp Sources/Runtime/NativeVideo.swift patch-test/
 for name in reuse overlap; do
     (cd patch-test && git apply --check --unidiff-zero "$a/experiments/$name.patch")
@@ -38,7 +45,7 @@ git apply --check --unidiff-zero --directory=Sources/MetalEngine "$h/streaming-a
 if [[ $mode == full ]]; then
     "$py" -B "$a/profile/replay.py" "$out/profile"
     python3 -B "$a/profile/score.py" "$out/profile"
-    for script in tile-search/replay second-pass/{replay,greens,batch/replay,blocked/replay}; do
+    for script in tile-search/replay second-pass/{replay,greens,batch/replay,blocked/replay,head/replay,tail/replay,submit/replay,resident/replay,features/replay}; do
         bash "$a/$script.sh"
     done
     for trial in 1 2 3 4 5; do

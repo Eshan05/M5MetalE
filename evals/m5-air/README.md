@@ -4,7 +4,7 @@
 
 [Rebuild the published report or collect new measurements](repro/) with the pinned environment, benchmark inputs and archive checksums.
 
-[M5 experiment tracker](second-pass/) records batched INT8 attention, SIMD softmax, lossless KV storage and independent GPU dispatches.
+[M5 Air optimization roadmap](second-pass/) lists the ordered experiments and links to [historical results](second-pass/#historical-results-on-the-24-gb-m5-air).
 
 [Automated TensorOps tile search](tile-search/) records the double-buffering experiments and full-model prompt timings. The runtime retains the original schedule.
 

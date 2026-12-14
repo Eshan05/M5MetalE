@@ -92,6 +92,9 @@ def extras():
         stage("archive-documents", ".build/release/lfm3-check", "--documents", stdin=prompts, data=data)
     stage("archive-score", *PY, "evals/long-context/score_documents.py", docs / "answers.json", responses)
     stage("session", *PY, "evals/opencode/verify.py")
+    with (OUT / "http-admission.jsonl").open("xb") as data:
+        stage("http-admission", "env", f"BENCHMARK_WORK={TEMP}", *PY,
+              AIR / "second-pass/http/admission.py", data=data)
     for name, flags in PREFIX.items():
         with (OUT / (name + ".csv")).open("xb") as data:
             stage(name, *PY, "evals/opencode/prefix.py", *flags, data=data)
@@ -115,7 +118,8 @@ def extras():
     stage("historical-runs", "bash", "evals/benchmarks/history.sh", MODE, TEMP, OUT / "controls")
     for folder in ("experiments", "probes", "profile", "speculation"):
         for f in (TEMP / folder).rglob("*"):
-            if f.is_file() and f.suffix in (".csv", ".log", ".txt", ".jsonl") and ".build" not in f.parts:
+            if (f.is_file() and ".build" not in f.parts
+                    and (f.suffix in (".csv", ".log", ".txt", ".jsonl") or f.name == "soak.csv.gz")):
                 target = OUT / f.relative_to(TEMP)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(f, target)
@@ -152,12 +156,13 @@ def main():
                     mlxAdditional=dict(batches=8, speech=24, context=7),
                     regression=dict(archiveDocuments=22, documents=8, linked=12, controls=40, names=18, live=8),
                     historical=["tile-search", "attention", "ffn", "vision", "energy", "sweep", "profile",
-                                "second-pass", "greens", "batch", "blocked", "experiments 1–6", "speculation"])
-        plan.update(prefix=PREFIX, prefill=["schedule","grouped","banded","swiglu"], publicStream32K=True)
+                                "second-pass", "greens", "batch", "blocked", "head", "tail", "submit", "resident", "features", "experiments 1–6", "speculation"])
+        plan.update(httpQueue=["four", "late", "native", "two_still_alternate_wording", "admission"], prefix=PREFIX, prefill=["schedule","grouped","banded","swiglu"], publicStream32K=True)
         stage("stream-archive", *PY, REVIEW / "score.py")
     (OUT / "plan.json").write_text(json.dumps(plan, indent=2))
     if MODE != "plan":
         stage("package", "./scripts/check.sh", "--m5")
+        shutil.copyfile(".build/http-queue.jsonl", OUT / "http-queue.jsonl")
         shutil.copyfile(".build/video-accuracy.json", OUT / "video-accuracy.json")
         bench.compare(groups, FULL, OUT)
     if MODE != "smoke":

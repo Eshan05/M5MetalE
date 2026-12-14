@@ -1,6 +1,7 @@
 """Validate the measurements before publishing any timing deltas."""
 from collections import Counter, defaultdict
 import csv
+import gzip
 import json
 import math
 import subprocess
@@ -287,6 +288,46 @@ def regressions(current, previous):
     return [key for key, passed in previous["checks"].items() if passed and not current["checks"].get(key)]
 
 
+def http_admission(records, metrics):
+    expected = [(i, arm, t) for i, arm in enumerate(("whole","adaptive","adaptive","whole")) for t in (-1,0,1)]
+    require([(r["block"],r["arm"],r["trial"]) for r in records] == expected, "HTTP admission coverage")
+    require(all(len(r["rows"]) == 2 for r in records) and len({
+        tuple((v["tokens"],v["digest"]) for v in r["rows"]) for r in records
+    }) == 1, "HTTP admission parity")
+    for arm in ("whole","adaptive"):
+        rows = [r["rows"] for r in records if r["arm"] == arm and r["trial"] >= 0]
+        for i, key, label in ((0,"max_ms","maxGap"),(0,"p95_ms","p95Gap"),(1,"first_ms","incomingFirst"),
+                              (0,"total_ms","activeTotal")):
+            metrics[f"http.admission.{arm}.{label}MS"] = median(pair[i][key] for pair in rows)
+
+
+def http_queue(records, metrics, checks):
+    trials = {(r.get("arm"), r["case"]): r for r in records}
+    cases = {(a, c) for a in ("serial", "continuous") for c in ("four", "late")}
+    require(len(records) == 6 and trials.keys() == cases | {(None,"native"), (None,"two_still_alternate_wording")},
+            "HTTP scheduler coverage")
+    for case, n in [("four", 4), ("late", 2)]:
+        control = trials["serial", case]["rows"]
+        for arm in ("serial", "continuous"):
+            trial = trials[arm, case]
+            rows = trial["rows"]
+            require(len(rows) == n and all(a["digest"] == b["digest"] and a["tokens"] == b["tokens"] > 0
+                                          for a, b in zip(rows, control, strict=True)), "HTTP output parity")
+            key = "http." + arm + "." + case
+            if case == "four":
+                require(trial["burst_tok_s"] > 0, "HTTP throughput")
+                metrics[key + ".burstTPS"] = trial["burst_tok_s"]
+                metrics[key + ".lastFirstMS"] = max(r["first_ms"] for r in rows)
+            else:
+                metrics[key + ".incomingFirstMS"] = rows[1]["first_ms"]
+            metrics[key + ".maxGapMS"] = max(r["max_ms"] for r in rows)
+            metrics[key + ".worstP95MS"] = max(r["p95_ms"] for r in rows)
+    native = trials[None, "native"]
+    require(native["cancelled"] >= 2 and not any(native[k] for k in ("decoding","queued","preparing","prefilling")),
+            "HTTP queue drain")
+    checks["http.sampled.endColor"] = trials[None, "two_still_alternate_wording"]["actual"].strip().lower() == "blue"
+
+
 def report(out, info, groups, previous):
     from compare import schedule
     full = info["mode"] == "full"
@@ -294,6 +335,7 @@ def report(out, info, groups, previous):
     rows = lines(out / "requests.jsonl")
     tasks = {t["name"]: t for group in groups.values() for t in group}
     metrics, checks = compare_requests(rows, expected, tasks, full)
+    http_queue(lines(out / "http-queue.jsonl"), metrics, checks)
     video = json.loads((out / "video-accuracy.json").read_bytes())
     require(set(video) == {"spoken", "spokenMuted", "typed"} and
             all(isinstance(v, bool) for v in video.values()), "end-color controls")
@@ -314,6 +356,7 @@ def report(out, info, groups, previous):
             checks["release.long." + name] = trial["passed"]
             if trial["tok_s"] is not None:
                 metrics["metal.long." + name + ".tok_s"] = trial["tok_s"]
+        http_admission(lines(out / "http-admission.jsonl"), metrics)
         extras(out, metrics, checks)
         metrics.update(kernel_metrics(out))
         metrics.update(additional_metrics(out))
@@ -381,11 +424,20 @@ def kernel_metrics(root=None):
         ("second-pass", "lanes-a", "positions variant", "us"),
         ("second-pass", "lanes-b", "positions variant", "us"),
         ("second-pass", "gather", "mode", "gpu_ms"),
+        ("second-pass/head", "head", "arm", "gpu_us"),
+        ("second-pass/tail", "tail", "tokens arm", "wall_ms gpu_ms"),
+        ("second-pass/submit", "submit", "tokens arm", "encode_us submit_us gpu_us gap_us wall_us p95_ms"),
+        ("second-pass/resident", "resident", "tokens arm", "encode_us submit_us gpu_us gap_us wall_us p95_ms"),
+        ("second-pass/resident", "boundaries", "tokens test accepted arm", "return_ms"),
+        ("second-pass/features", "features", "case arm", "prepare_ms first_ms done_ms wall_ms p95_mb peak_mb"),
         ("second-pass/audio", "times", "input chunk", "stream_ms"),
         ("tile-search", "final", "tokens", "after_gpu_ms"),
     ):
         if root:
             prefix = {"experiments":"m5-six", "second-pass":"metal-yellow", "second-pass/blocked":"metal-blocks",
+                      "second-pass/head":"metale-head", "second-pass/tail":"metale-tail",
+                      "second-pass/submit":"metale-submit", "second-pass/resident":"metale-resident",
+                      "second-pass/features":"metale-feature",
                       "second-pass/audio":"metal-green-replay", "tile-search":"m5-tile-search"}[directory]
             if file == "gather":
                 prefix = "metal-green-replay"
@@ -396,9 +448,32 @@ def kernel_metrics(root=None):
             entries = list(csv.DictReader(stream))
         require(entries, file)
         for r in entries:
-            if int(r["round"]) < (1 if file in ("reuse", "overlap", "long") else 0):
+            if file != "boundaries" and int(r["round"]) < (1 if file in ("reuse", "overlap", "long") else 0):
                 continue
             shape = ".".join(r[d] for d in dims.split())
             for value in values.split():
                 series[f"probe.{directory}.{file}.{shape}.{value}"].append(float(r[value]))
-    return {k:median(v) for k,v in series.items()}
+    if root:
+        soak, = (root / "experiments").glob("metale-resident.*/soak.csv.gz")
+    else:
+        soak = AIR / "second-pass/resident/soak.csv.gz"
+    metrics = {k:median(v) for k,v in series.items()}
+    with gzip.open(soak, "rt") as stream:
+        timed = [r for r in csv.DictReader(stream) if int(r["pair"]) >= 0]
+    # Keep the end of the run visible when a warm speedup disappears under load.
+    def p95(values):
+        return sorted(values)[math.ceil(.95*len(values))-1]
+
+    for arm in ("0", "2"):
+        for period, start in (("all", 0), ("final5m", 600)):
+            rows = [r for r in timed if r["arm"] == arm and float(r["start"]) >= start]
+            key = f"probe.second-pass/resident.soak.{arm}.{period}"
+            require(rows, key)
+            tokens = len(rows)*128
+            metrics[key+".tok_s"] = tokens/sum(float(r["wall"]) for r in rows)
+            metrics[key+".p95_gap_ms"] = p95([int(v) for r in rows for v in r["gaps"].split()])/1000
+            metrics[key+".p95_mb"] = p95([float(r["mb"]) for r in rows])
+            metrics[key+".gpu_mj_per_token"] = sum(float(r["gpu"]) for r in rows)/tokens
+            metrics[key+".component_mj_per_token"] = sum(
+                float(r[k]) for r in rows for k in ("gpu", "dram", "ecpu", "pcpu"))/tokens
+    return metrics

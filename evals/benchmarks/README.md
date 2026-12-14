@@ -16,7 +16,7 @@ python3 -B scripts/benchmark.py full "$out/next" --baseline "$out/first/snapshot
 |---|---|
 | `smoke` | Packaged CLI checks plus five requests on each of MetalEngine, Ollama and MLX-VLM. Four have reference answers. The fifth checks a fixed 128-token output budget. Use this to verify the setup. |
 | `plan` | Builds the full request schedule, checks models, archives, tools, prompts, historical patches and reference scores, and compiles benchmark clients. It collects no new timings. |
-| `full` | Repeats the cross-engine workloads, runs the release clients and the 15-minute endurance session, exercises the historical probes, and compares metrics and answers. Reserve several hours on an otherwise idle machine. |
+| `full` | Repeats the cross-engine workloads, runs the release clients and two 15-minute sessions for endurance and GPU token handoff, exercises the historical probes, and compares metrics and answers. Reserve several hours on an otherwise idle machine. |
 
 ## Reading a result
 
@@ -36,10 +36,10 @@ The 412 requests in the main matrix are **in addition to** the original benchmar
 | Area | Checks and controls |
 |---|---|
 | Text and cache | All three engines process short, 2,049 and 32,585-token inputs. Seven frozen long-context cases check facts. Native tests compare logits, interleaved chats, shared prefixes, eviction, near-limit continuations and both CLI heads. The [public streaming comparison](../m5-air/mlx-vlm-32k/) requires six pairs, scored separately from the original generator. |
-| Concurrency and delivery | [Release clients](../m5-air/historical/) measure batch, partial widths, overlapping media, HTTP, OpenCode tasks, CLI, prepared decode, media, speech, quality and long prompts. MLX-VLM adds matched batch sizes and output budgets. Its batch wall rate has a separate timing boundary. |
+| Concurrency and delivery | [Packaged HTTP checks](../m5-air/second-pass/http/) compare four simultaneous clients, late arrival, stream gaps, output hashes, cancellation and queue refill, and exercise native routes. [Release clients](../m5-air/historical/) measure batch, partial widths, overlapping media, HTTP, OpenCode tasks, CLI, prepared decode, media, speech, quality and long prompts. MLX-VLM adds matched batch sizes and output budgets. Its batch wall rate has a separate timing boundary. |
 | Multimodal and quality | Images, OCR, charts, conflicting evidence, spoken questions and transcription across the three engines. The silent video comparison supplies MLX-VLM with sampled frames and timestamps. Native movie checks include synchronized audio. No Ollama MP4 measurement is inferred. The 22 archived document questions, 20 regression cases and 40 development controls are scored separately. |
 | Speech | Replayed live packets, name accuracy, native synthesis and waveform checks. The MetalEngine/Ollama client times first audio and completion. MLX-VLM measures whole-waveform generation only. |
-| Historical experiments | [Replay scripts](history.sh) cover prefill, tiling, KV and attention, feed-forward kernels, profiling, speculative verification, batch variants, streaming audio and [six prototypes](../m5-air/experiments/). [Isolated checks](probes.sh) cover Swift and shader parity. Saved-only experiment records are rescored. Their old measurements never fill a missing current run. |
+| Historical experiments | [Replay scripts](history.sh) cover prefill, tiling, KV and attention, feed-forward kernels, [greedy selection](../m5-air/second-pass/head/), [final-layer prefill](../m5-air/second-pass/tail/), [Metal 4 submission](../m5-air/second-pass/submit/), [GPU token handoff](../m5-air/second-pass/resident/), [session-scoped visual features](../m5-air/second-pass/features/), profiling, speculative verification, batch variants, streaming audio and [six prototypes](../m5-air/experiments/). [Isolated checks](probes.sh) cover Swift and shader parity. Saved-only experiment records are rescored. Their old measurements never fill a missing current run. |
 
 ## Provision a dedicated runner
 

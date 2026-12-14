@@ -4,7 +4,7 @@
 
 MetalEngine runs text, images, video and speech on Apple Silicon in Swift with custom Metal kernels tuned for the M5. It reads weights directly from your Ollama model store and runs without an Ollama server.
 
-On a **24 GB M5 MacBook Air**, MetalEngine delivered **115.5 tokens/s** in the CLI, **333.8 tokens/s** across four simultaneous requests and **92.7 tokens/s** over 15 minutes of cached 32K decoding.
+On a **24 GB M5 MacBook Air**, MetalEngine delivered **115.5 tokens/s** in the CLI, **333.8 tokens/s** across four simultaneous requests in the native scheduler and **92.7 tokens/s** over 15 minutes of cached 32K decoding.
 
 [Resuming a cached 32K conversation](#conversation-reuse) took **101 ms** to the first generated event, **156× faster** than processing the conversation again.
 
@@ -64,12 +64,23 @@ swift build -c release --product lfm3-check
 - **Transcribe speech** with [`./metal listen --mic`](docs/USAGE.md#live-transcription). Follow live drafts and press Return for the final transcript.
 - **Benchmark your Mac** with `./metal bench --runs 5 --max-tokens 128`.
 - **Connect an application** through the [local chat completions API](docs/USAGE.md#local-text-api) or launch an [OpenCode session](agent/README.md).
+- **Ask follow-up questions** about the same image or video with [session-scoped visual caching](docs/USAGE.md#repeat-media).
 - **Work with media** by [asking a spoken question about an image](docs/USAGE.md#mixed-requests-and-sampled-video), [analyzing video with synchronized sound](#native-video) or [synthesizing speech](docs/USAGE.md#speech-generation).
 - **Query documents** with [source excerpts and identifier verification](docs/USAGE.md#answer-questions-about-a-local-document).
 
 ## Results on the M5 Air
 
 [Reproduce and compare](evals/benchmarks/) · [Benchmark data](evals/m5-air/) · [Model digest](evals/long-context/manifest.json) · [Measurement methods](docs/PERFORMANCE.md) · [GPU profile](evals/m5-air/profile/)
+
+### Concurrent requests and repeat media
+
+| MetalEngine feature | Workload | Result |
+|---|---|---:|
+| [Continuous HTTP batching](evals/m5-air/second-pass/http/#four-simultaneous-clients) | Four clients generating 96 tokens each, including prompt processing | **326 tok/s** combined |
+| [Adaptive admission](evals/m5-air/second-pass/http/#late-arrival) | Median longest pause in a streaming reply when a long prompt arrived | **93.4% shorter** (1,369 → 91 ms) |
+| [Visual caching](evals/m5-air/second-pass/features/#release-worker) | Median time to first generated token across eight repeated image and video workloads | **19–45% lower** |
+
+`./metal serve` batches requests by default. All four clients saw text within **148 ms** in the packaged HTTP test, down from **2,614 ms** with `--serial`. Adaptive admission splits long prompts into smaller chunks so active replies keep streaming. The [media worker](docs/USAGE.md#repeat-media) can reuse visual features within a session while processing each question and its audio afresh.
 
 ### Energy efficiency
 
@@ -87,7 +98,7 @@ On average, MetalEngine used about half as much energy as Ollama to answer quest
 
 ### Streaming text over localhost
 
-MetalEngine finished all eight requests sooner. The same client sent four prompts in both orders and timed each request through delivery of 128 output tokens.
+With `./metal serve --serial`, MetalEngine finished all eight requests sooner. The same client sent four prompts in both orders and timed each request through delivery of 128 output tokens.
 
 | Warm HTTP request | MetalEngine | Ollama |
 |---|---:|---:|
@@ -109,11 +120,11 @@ MetalEngine finished all eight requests sooner. The same client sent four prompt
 | Four replies of 64, 96, 128 and 160 tokens, BF16 head | **211.3 tok/s** | 198.7 tok/s Ollama |
 | Eight OpenCode file tasks, including startup | **11.26 s**, 8/8 passed | 12.23 s, 8/8 passed on Ollama |
 
-The CLI defaults to the NVFP4 output head. Choose `--head bf16` for the checkpoint’s original projection. The [native scheduler](docs/USAGE.md#concurrent-decoding) batches independent requests. The HTTP server handles one completion at a time.
+The CLI defaults to the NVFP4 output head. Choose `--head bf16` for the checkpoint’s original projection. The [native scheduler](docs/USAGE.md#concurrent-decoding) batches independent requests. The [HTTP server](docs/USAGE.md#continuous-http-batching) runs up to four requests together and accepts [media, speech and document requests](docs/USAGE.md#native-http-requests).
 
 ### Conversation reuse
 
-A 64 MiB prefix cache lets MetalEngine resume a long chat after an unrelated question or reuse a shared system prompt. Each cached reply matched its uncached counterpart exactly.
+In serial mode, a 64 MiB prefix cache lets MetalEngine resume a long chat after an unrelated question or reuse a shared system prompt. Each cached reply matched its uncached counterpart exactly.
 
 | 32K prompt · mean time to first generated event | Cache off | Cache on | Speedup |
 |---|---:|---:|---:|
