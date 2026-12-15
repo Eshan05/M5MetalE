@@ -43,19 +43,62 @@ def read_observations(folder, stem, engines):
     return table, manifest
 
 
+def load_llama(folder=AIR):
+    rows, meta = read_observations(folder, "llama-cpp", ("MetalEngine", "llama.cpp"))
+    plan = json.loads((folder / "mlx-q8.json").read_bytes())
+    if (meta["model"] != plan["model"] or meta["workload"] != plan["workload"]
+            or meta["runtimeSHA256"] != json.loads((folder / "observations.json").read_bytes())["runtimeSHA256"]):
+        raise ValueError("llama.cpp comparison used a different model, workload or runtime")
+    validate_precision_panel(rows)
+    for name in GROUPS["text"]:
+        if any(int(cases[name]["count"]) != 128 for cases in rows.values()):
+            raise ValueError("Incomplete text energy measurement")
+    return rows
+
+
+def llama_memory(folder=AIR):
+    stem = folder / "llama-cpp-memory"
+    meta = json.loads(stem.with_suffix(".json").read_bytes())
+    base = json.loads((folder / "llama-cpp.json").read_bytes())
+    if (any(meta[k] != base[k] for k in ("server", "worker", "model", "gguf", "projector", "workload"))
+            or digest(stem.with_suffix(".csv")) != meta["csvSHA256"]):
+        raise ValueError("Unexpected memory measurement or build")
+    rows = {}
+    with stem.with_suffix(".csv").open() as stream:
+        for row in csv.DictReader(stream):
+            key = row["engine"], row["name"]
+            pair = float(row["processPeakMB"]), float(row["sampledRSSMB"])
+            if key in rows or not all(0 < v < math.inf for v in pair):
+                raise ValueError(key)
+            rows[key] = pair
+    peaks = {}
+    for label, names in (("32K review", ("review-32585",)), ("Media", GROUPS["image"] + GROUPS["mixed"])):
+        peaks[label] = {}
+        for engine in ("MetalEngine", "llama.cpp"):
+            samples = [rows.pop((engine, n)) for n in names]
+            peaks[label][engine] = tuple(max(values)/1000 for values in zip(*samples))
+    if rows:
+        raise ValueError("Unexpected resident-memory cases")
+    return peaks
+
+
 def load_q8(folder=AIR):
     rows, meta = read_observations(folder, "mlx-q8", ("MetalEngine", "MLX-VLM", "MLX-Q8"))
     base = json.loads((folder / "observations.json").read_bytes())
     if any(meta[k] != base[k] for k in ("worker", "model", "mlxModel", "packageSHA256")):
         raise ValueError("Q8 comparison uses a different build or model")
+    validate_precision_panel(rows)
+    return rows
+
+
+def validate_precision_panel(rows):
     expected = {"text-control", *(f"review-{n}" for n in EXCERPTS)}
     expected.update(*GROUPS.values())
     if any(set(cases) != expected for cases in rows.values()):
-        raise ValueError("Incomplete Q8 comparison")
+        raise ValueError("Incomplete precision comparison")
     for name in expected:
         if len({cases[name]["input"] for cases in rows.values()}) != 1:
-            raise ValueError(f"Q8 prompt lengths differ for {name}")
-    return rows
+            raise ValueError(f"Prompt lengths differ for {name}")
 
 
 def load(folder=AIR):
@@ -115,20 +158,25 @@ def export(root, folder):
     load(folder)
 
 
-def advantage_table(rows, q8):
-    lines = ["| MetalEngine advantage | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |",
-             "|---|---:|---:|---:|"]
+def advantage_table(rows, q8, llama):
+    lines = ["| MetalEngine vs. | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 | [llama.cpp](docs/PERFORMANCE.md#llamacpp) |",
+             "|---|---:|---:|---:|---:|"]
 
     def measure(name, value, unit, digits=2):
+        if unit == "GB":
+            name = name.replace("peak memory", "[peak footprint](docs/PERFORMANCE.md#memory-accounting)")
+
         def advantage(run, engine):
             metal, other = value(run["MetalEngine"]), value(run[engine])
             if unit in ("GB", "mJ"):
-                return f"{1 - metal / other:.0%} less"
+                change = metal / other - 1
+                return f"{abs(change):.0%} " + ("less" if change < 0 else "more")
             speedup = metal / other if unit == "tok/s" else other / metal
             return f"{speedup:.2f}×"
 
         # Both MLX columns share the MetalEngine control from the precision comparison.
-        values = [advantage(rows, "Ollama"), advantage(q8, "MLX-VLM"), advantage(q8, "MLX-Q8")]
+        values = [advantage(rows, "Ollama"), advantage(q8, "MLX-VLM"), advantage(q8, "MLX-Q8"),
+                  advantage(llama, "llama.cpp")]
         lines.append("| " + name + " | " + " | ".join(values) + " |")
 
     workloads(measure)
@@ -148,10 +196,20 @@ def table(rows):
 
 
 def q8_table(rows):
-    lines = ["| Workload | MetalEngine | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |", "|---|---:|---:|---:|"]
+    return paired_table(rows, {"MetalEngine": "MetalEngine", "MLX-VLM": "MLX-VLM BF16", "MLX-Q8": "MLX-VLM NVFP4 + Q8"})
+
+
+def paired_table(rows, engines, memory=None):
+    lines = ["| Workload | " + " | ".join(engines.values()) + " |", "|---|" + "---:|" * len(engines)]
 
     def measure(name, value, unit, digits=2):
-        values = [f"{value(rows[e]):.{digits}f} {unit}" for e in ("MetalEngine", "MLX-VLM", "MLX-Q8")]
+        if unit == "GB" and memory is not None:
+            label = name.removesuffix(" · peak memory")
+            name = f"{label} · peak footprint / RSS"
+            values = [f"{footprint:.2f} GB / {rss:.2f} GB" for footprint, rss in
+                      (memory[label][e] for e in engines)]
+        else:
+            values = [f"{value(rows[e]):.{digits}f} {unit}" for e in engines]
         lines.append("| " + name + " | " + " | ".join(values) + " |")
 
     workloads(measure, links=False)

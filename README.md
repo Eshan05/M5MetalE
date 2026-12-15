@@ -2,9 +2,9 @@
 
 # MetalEngine
 
-![LFM3 Omni decode speed on the M5 Air across eight input lengths](evals/m5-air/overview.svg)
+![LFM3 Omni decode speed across eight context lengths on the M5 Air for MetalEngine, MLX-VLM, Ollama and llama.cpp](evals/m5-air/overview.svg)
 
-**SOTA local multimodal inference for LFM3 Omni on Apple Silicon.** <br />MetalEngine wins 32-0 with all eight decode tests on a M5 MacBook Air, from 256 input tokens through 32K.
+**SOTA local multimodal inference for LFM3 Omni on Apple Silicon.** <br />MetalEngine leads **all eight decode tests** against Ollama, MLX-VLM and llama.cpp on an M5 MacBook Air, from 256 input tokens through 32K.
 
 <hr />
 
@@ -24,23 +24,27 @@ Run text, images, video and speech with Swift and custom Metal kernels tuned for
 
 On a 24 GB M5 MacBook Air, MetalEngine finished a **32K code review in 15.23 s** using **1.63 GB** of peak memory. That’s **20.43 s sooner than Ollama**.
 
-| MetalEngine advantage | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |
-|---|---:|---:|---:|
-| Decode at 256 tokens | 1.36× | 1.43× | 1.09× |
-| Decode at 32K | 1.42× | 1.83× | 1.55× |
-| 2K review · full reply | 1.74× | 1.45× | 1.28× |
-| 32K review · first text | 2.43× | 1.40× | 1.43× |
-| [32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply | 2.34× | 1.43× | 1.44× |
-| [Image question](#images-audio-and-memory) | 2.24× | 1.02× | 1.02× |
-| [Spoken question + image](#images-audio-and-memory) | 2.50× | 1.14× | 1.14× |
-| 32K review · peak memory | 60% less | 68% less | 76% less |
-| Media · peak memory | 60% less | 65% less | 67% less |
-| Text energy per token | 34% less | 15% less | 16% less |
+| MetalEngine vs. | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 | [llama.cpp](docs/PERFORMANCE.md#llamacpp) |
+|---|---:|---:|---:|---:|
+| Decode at 256 tokens | 1.36× | 1.43× | 1.09× | 1.40× |
+| Decode at 32K | 1.42× | 1.83× | 1.55× | 1.50× |
+| 2K review · full reply | 1.74× | 1.45× | 1.28× | 1.42× |
+| 32K review · first text | 2.43× | 1.40× | 1.43× | 1.33× |
+| [32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply | 2.34× | 1.43× | 1.44× | 1.34× |
+| [Image question](#images-audio-and-memory) | 2.24× | 1.02× | 1.02× | 1.57× |
+| [Spoken question + image](#images-audio-and-memory) | 2.50× | 1.14× | 1.14× | 1.71× |
+| 32K review · [peak footprint](docs/PERFORMANCE.md#memory-accounting) | 60% less | 68% less | 76% less | 151% more |
+| Media · [peak footprint](docs/PERFORMANCE.md#memory-accounting) | 60% less | 65% less | 67% less | 43% more |
+| Text energy per token | 34% less | 15% less | 16% less | 36% less |
+
+Against llama.cpp, MetalEngine used **37% less resident memory at 32K** and **38% less on media**. [How macOS counts mapped weights](docs/PERFORMANCE.md#memory-accounting)
 
 <details>
 <summary>Full measurements</summary>
 
-**LFM3 Omni across three engines**
+**MetalEngine vs. Ollama and MLX-VLM**
+
+MetalEngine won **32–0** across eight context lengths and four metrics against both engines. It delivered the first token and full reply sooner, decoded faster and used less peak memory.
 
 | Workload | MetalEngine | Ollama | MLX-VLM BF16 |
 |---|---:|---:|---:|
@@ -72,7 +76,24 @@ MetalEngine started streaming **1.96 s sooner than MLX-VLM** and finished **2.80
 | Media · peak memory | 1.89 GB | 5.45 GB | 5.71 GB |
 | Text energy per token | 168.9 mJ | 198.9 mJ | 201.7 mJ |
 
-[Measurements](evals/m5-air/observations.csv) · [MLX-VLM configurations](docs/PERFORMANCE.md#mlx-vlm-q8) · [Build and model hashes](evals/m5-air/observations.json) · [Method](docs/PERFORMANCE.md)
+**[llama.cpp · NVFP4](docs/PERFORMANCE.md#llamacpp)**
+
+| Workload | MetalEngine | llama.cpp |
+|---|---:|---:|
+| Decode at 256 tokens | 120.3 tok/s | 86.2 tok/s |
+| Decode at 32K | 97.7 tok/s | 65.3 tok/s |
+| 2K review · full reply | 1.64 s | 2.33 s |
+| 32K review · first text | 14.54 s | 19.32 s |
+| 32K review · full reply | 15.84 s | 21.26 s |
+| Image question | 0.90 s | 1.40 s |
+| Spoken question + image | 1.30 s | 2.23 s |
+| 32K review · peak footprint / RSS | 1.63 GB / 1.28 GB | 0.65 GB / 2.05 GB |
+| Media · peak footprint / RSS | 1.89 GB / 1.69 GB | 1.32 GB / 2.73 GB |
+| Text energy per token | 155.0 mJ | 240.9 mJ |
+
+[Memory figures](docs/PERFORMANCE.md#memory-accounting) show peak macOS footprint / sampled peak resident memory (RSS).
+
+[Measurements](evals/m5-air/observations.csv) · [MLX-VLM configurations](docs/PERFORMANCE.md#mlx-vlm-q8) · [llama.cpp results](evals/m5-air/llama-cpp.csv) · [Build and model hashes](evals/m5-air/observations.json) · [Method](docs/PERFORMANCE.md)
 
 </details>
 

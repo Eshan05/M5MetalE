@@ -121,7 +121,7 @@ class Gates(unittest.TestCase):
         for old in ("all eight decode tests", "32K code review in 15.23 s", "60% less", "64% less",
                     "1.96 s sooner", "2.80 s sooner", "20.43 s sooner", "| 2.34× | 1.43× | 1.44× |",
                     "| Decode at 32K | **97.5 tok/s", "| **1.06 s", "| **1.32 s", "| **1.89 GB",
-                    "| **163.3 mJ", "| 1.42× | 1.83× | 1.55× |", "60.6 tok/s", "15/16", "7/11"):
+                    "| **163.3 mJ", "| 1.42× | 1.83× | 1.55× |", "60.6 tok/s", "65.3 tok/s", "151% more", "2.05 GB", "37% less resident memory", "15/16", "7/11"):
             self.assertIn(old, readme)
             with self.subTest(old=old), self.assertRaises(ValueError):
                 check_claims(readme.replace(old, "999", 1))

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 424" role="img" aria-labelledby="title desc">
-<title id="title">LFM3 Omni 2B on Apple M5 Air · Decode speed</title><desc id="desc">Decode speed in tokens per second. 256 inputs: MetalEngine 118.0, Ollama 86.8, MLX-VLM 78.6. 512 inputs: MetalEngine 117.8, Ollama 87.2, MLX-VLM 80.3. 1,024 inputs: MetalEngine 116.5, Ollama 86.9, MLX-VLM 79.6. 2,049 inputs: MetalEngine 117.1, Ollama 81.2, MLX-VLM 85.1. 4,096 inputs: MetalEngine 114.7, Ollama 85.0, MLX-VLM 78.2. 8,192 inputs: MetalEngine 110.8, Ollama 78.2, MLX-VLM 74.2. 16,384 inputs: MetalEngine 106.1, Ollama 75.0, MLX-VLM 72.3. 32,585 inputs: MetalEngine 97.5, Ollama 68.6, MLX-VLM 59.3.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 456" role="img" aria-labelledby="title desc">
+<title id="title">LFM3 Omni 2B on Apple M5 Air · Decode speed</title><desc id="desc">Decode speed in tokens per second. 256 inputs: MetalEngine 118.0, Ollama 86.8, MLX-VLM 78.6, llama.cpp 86.2. 512 inputs: MetalEngine 117.8, Ollama 87.2, MLX-VLM 80.3, llama.cpp 85.6. 1,024 inputs: MetalEngine 116.5, Ollama 86.9, MLX-VLM 79.6, llama.cpp 84.9. 2,049 inputs: MetalEngine 117.1, Ollama 81.2, MLX-VLM 85.1, llama.cpp 83.6. 4,096 inputs: MetalEngine 114.7, Ollama 85.0, MLX-VLM 78.2, llama.cpp 82.7. 8,192 inputs: MetalEngine 110.8, Ollama 78.2, MLX-VLM 74.2, llama.cpp 80.2. 16,384 inputs: MetalEngine 106.1, Ollama 75.0, MLX-VLM 72.3, llama.cpp 75.0. 32,585 inputs: MetalEngine 97.5, Ollama 68.6, MLX-VLM 59.3, llama.cpp 65.3.</desc>
 <style>
 text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
        font-variant-numeric: tabular-nums; fill: currentColor }
@@ -12,6 +12,7 @@ svg { color: #19222e }
 .metal { color: #e5520a }
 .ollama { color: #697785 }
 .mlx { color: #40669d }
+.cpp { color: #007e71 }
 .rate { font-weight: 700; font-size: 17px }
 .small { font-size: 15px; font-weight: 550 }
 @media (prefers-color-scheme: dark) {
@@ -20,103 +21,127 @@ svg { color: #19222e }
   .metal { color: #ff8749 }
   .ollama { color: #aeb8c4 }
   .mlx { color: #85b8fc }
+  .cpp { color: #54d5be }
 }
 </style>
 <text x="18" y="33" class="heading" text-anchor="start">LFM3 Omni 2B on Apple M5 Air</text>
-<text x="18" y="60" class="meta" text-anchor="start">Decode speed (tokens/s) · Batch 1 · 128 output tokens · One pass</text>
+<text x="18" y="60" class="meta" text-anchor="start">Decode speed (tokens/s) · Batch 1 · 128 output tokens</text>
 <text x="882" y="33" class="metal gain" text-anchor="end">+42% at 32K</text>
 <text x="882" y="60" class="meta" text-anchor="end">MetalEngine vs Ollama</text>
-<path class="grid" d="M60 348H880"/>
-<text x="48" y="353" class="meta" text-anchor="end">0</text>
-<path class="grid" d="M60 288H880"/>
-<text x="48" y="293" class="meta" text-anchor="end">30</text>
-<path class="grid" d="M60 228H880"/>
-<text x="48" y="233" class="meta" text-anchor="end">60</text>
-<path class="grid" d="M60 168H880"/>
-<text x="48" y="173" class="meta" text-anchor="end">90</text>
-<path class="grid" d="M60 108H880"/>
-<text x="48" y="113" class="meta" text-anchor="end">120</text>
-<path class="grid" d="M100 98V348"/>
-<text x="100" y="375" class="meta" text-anchor="middle">256</text>
-<path class="grid" d="M205 98V348"/>
-<text x="205" y="375" class="meta" text-anchor="middle">512</text>
-<path class="grid" d="M310 98V348"/>
-<text x="310" y="375" class="meta" text-anchor="middle">1K</text>
-<path class="grid" d="M415 98V348"/>
-<text x="415" y="375" class="meta" text-anchor="middle">2K</text>
-<path class="grid" d="M520 98V348"/>
-<text x="520" y="375" class="meta" text-anchor="middle">4K</text>
-<path class="grid" d="M625 98V348"/>
-<text x="625" y="375" class="meta" text-anchor="middle">8K</text>
-<path class="grid" d="M730 98V348"/>
-<text x="730" y="375" class="meta" text-anchor="middle">16K</text>
-<path class="grid" d="M835 98V348"/>
-<text x="835" y="375" class="meta" text-anchor="middle">32K</text>
-<text x="470" y="409" class="meta" text-anchor="middle">Input context (tokens)</text>
+<path class="grid" d="M144 290.0H890"/>
+<text x="128" y="296.0" class="meta" text-anchor="end">40</text>
+<path class="grid" d="M144 241.0H890"/>
+<text x="128" y="247.0" class="meta" text-anchor="end">60</text>
+<path class="grid" d="M144 192.0H890"/>
+<text x="128" y="198.0" class="meta" text-anchor="end">80</text>
+<path class="grid" d="M144 143.0H890"/>
+<text x="128" y="149.0" class="meta" text-anchor="end">100</text>
+<path class="grid" d="M144 94.0H890"/>
+<text x="128" y="100.0" class="meta" text-anchor="end">120</text>
+<text x="16" y="319" class="meta" text-anchor="start">Input tokens</text>
+<path class="grid" d="M180 86V290"/>
+<text x="180" y="319" class="legend" text-anchor="middle">256</text>
+<path class="grid" d="M276 86V290"/>
+<text x="276" y="319" class="legend" text-anchor="middle">512</text>
+<path class="grid" d="M372 86V290"/>
+<text x="372" y="319" class="legend" text-anchor="middle">1K</text>
+<path class="grid" d="M468 86V290"/>
+<text x="468" y="319" class="legend" text-anchor="middle">2K</text>
+<path class="grid" d="M564 86V290"/>
+<text x="564" y="319" class="legend" text-anchor="middle">4K</text>
+<path class="grid" d="M660 86V290"/>
+<text x="660" y="319" class="legend" text-anchor="middle">8K</text>
+<path class="grid" d="M756 86V290"/>
+<text x="756" y="319" class="legend" text-anchor="middle">16K</text>
+<path class="grid" d="M852 86V290"/>
+<text x="852" y="319" class="legend" text-anchor="middle">32K</text>
+<path class="grid" d="M14 331H890"/>
 <g class="metal" fill="currentColor">
-<polyline points="100,111.9 205,112.3 310,115.0 415,113.8 520,118.5 625,126.3 730,135.8 835,153.0" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
-<path d="M96 317h38" stroke="currentColor" stroke-width="4"/>
-<circle cx="115" cy="317" r="6"/>
-<text x="143" y="323" class="legend" text-anchor="start">MetalEngine</text>
-<circle cx="100" cy="111.9" r="6"/>
-<text x="100" y="98.9" class="rate" text-anchor="middle">118.0</text>
-<circle cx="205" cy="112.3" r="6"/>
-<text x="205" y="99.3" class="rate" text-anchor="middle">117.8</text>
-<circle cx="310" cy="115.0" r="6"/>
-<text x="310" y="102.0" class="rate" text-anchor="middle">116.5</text>
-<circle cx="415" cy="113.8" r="6"/>
-<text x="415" y="100.8" class="rate" text-anchor="middle">117.1</text>
-<circle cx="520" cy="118.5" r="6"/>
-<text x="520" y="105.5" class="rate" text-anchor="middle">114.7</text>
-<circle cx="625" cy="126.3" r="6"/>
-<text x="625" y="113.3" class="rate" text-anchor="middle">110.8</text>
-<circle cx="730" cy="135.8" r="6"/>
-<text x="730" y="122.8" class="rate" text-anchor="middle">106.1</text>
-<circle cx="835" cy="153.0" r="6"/>
-<text x="835" y="140.0" class="rate" text-anchor="middle">97.5</text>
-</g>
-<g class="mlx" fill="currentColor">
-<polyline points="100,190.8 205,187.3 310,188.7 415,177.9 520,191.6 625,199.7 730,203.5 835,229.4" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
-<path d="M282 317h38" stroke="currentColor" stroke-width="2.6"/>
-<rect x="296.5" y="312.5" width="9" height="9"/>
-<text x="329" y="323" class="legend" text-anchor="start">MLX-VLM</text>
-<rect x="95.5" y="186.3" width="9" height="9"/>
-<text x="100" y="213.8" class="small" text-anchor="middle">78.6</text>
-<rect x="200.5" y="182.8" width="9" height="9"/>
-<text x="205" y="210.3" class="small" text-anchor="middle">80.3</text>
-<rect x="305.5" y="184.2" width="9" height="9"/>
-<text x="310" y="211.7" class="small" text-anchor="middle">79.6</text>
-<rect x="410.5" y="173.4" width="9" height="9"/>
-<text x="415" y="164.9" class="small" text-anchor="middle">85.1</text>
-<rect x="515.5" y="187.1" width="9" height="9"/>
-<text x="520" y="214.6" class="small" text-anchor="middle">78.2</text>
-<rect x="620.5" y="195.2" width="9" height="9"/>
-<text x="625" y="222.7" class="small" text-anchor="middle">74.2</text>
-<rect x="725.5" y="199.0" width="9" height="9"/>
-<text x="730" y="226.5" class="small" text-anchor="middle">72.3</text>
-<rect x="830.5" y="224.9" width="9" height="9"/>
-<text x="835" y="252.4" class="small" text-anchor="middle">59.3</text>
+<polyline points="180,98.8 276,99.3 372,102.6 468,101.1 564,106.9 660,116.4 756,128.1 852,149.1" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+<path d="M12 350h26" stroke="currentColor" stroke-width="4"/>
+<circle cx="25" cy="350" r="5.5"/>
+<text x="46" y="356" class="legend" text-anchor="start">MetalEngine</text>
+<circle cx="180" cy="98.8" r="5.5"/>
+<text x="180" y="356" class="rate" text-anchor="middle">118.0</text>
+<circle cx="276" cy="99.3" r="5.5"/>
+<text x="276" y="356" class="rate" text-anchor="middle">117.8</text>
+<circle cx="372" cy="102.6" r="5.5"/>
+<text x="372" y="356" class="rate" text-anchor="middle">116.5</text>
+<circle cx="468" cy="101.1" r="5.5"/>
+<text x="468" y="356" class="rate" text-anchor="middle">117.1</text>
+<circle cx="564" cy="106.9" r="5.5"/>
+<text x="564" y="356" class="rate" text-anchor="middle">114.7</text>
+<circle cx="660" cy="116.4" r="5.5"/>
+<text x="660" y="356" class="rate" text-anchor="middle">110.8</text>
+<circle cx="756" cy="128.1" r="5.5"/>
+<text x="756" y="356" class="rate" text-anchor="middle">106.1</text>
+<circle cx="852" cy="149.1" r="5.5"/>
+<text x="852" y="356" class="rate" text-anchor="middle">97.5</text>
 </g>
 <g class="ollama" fill="currentColor">
-<polyline points="100,174.4 205,173.7 310,174.3 415,185.6 520,178.1 625,191.6 730,198.0 835,210.7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-dasharray="7 5" stroke-linejoin="round"/>
-<path d="M433 317h38" stroke="currentColor" stroke-width="2.6" stroke-dasharray="7 5"/>
-<path d="M452 311l6 11h-12Z"/>
-<text x="480" y="323" class="legend" text-anchor="start">Ollama</text>
-<path d="M100 168.4l6 11h-12Z"/>
-<text x="100" y="161.4" class="small" text-anchor="middle">86.8</text>
-<path d="M205 167.7l6 11h-12Z"/>
-<text x="205" y="160.7" class="small" text-anchor="middle">87.2</text>
-<path d="M310 168.3l6 11h-12Z"/>
-<text x="310" y="161.3" class="small" text-anchor="middle">86.9</text>
-<path d="M415 179.6l6 11h-12Z"/>
-<text x="415" y="208.6" class="small" text-anchor="middle">81.2</text>
-<path d="M520 172.1l6 11h-12Z"/>
-<text x="520" y="165.1" class="small" text-anchor="middle">85.0</text>
-<path d="M625 185.6l6 11h-12Z"/>
-<text x="625" y="178.6" class="small" text-anchor="middle">78.2</text>
-<path d="M730 192.0l6 11h-12Z"/>
-<text x="730" y="185.0" class="small" text-anchor="middle">75.0</text>
-<path d="M835 204.7l6 11h-12Z"/>
-<text x="835" y="197.7" class="small" text-anchor="middle">68.6</text>
+<polyline points="180,175.3 276,174.5 372,175.2 468,189.1 564,179.8 660,196.5 756,204.3 852,219.8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-dasharray="7 5" stroke-linejoin="round"/>
+<path d="M12 378h26" stroke="currentColor" stroke-width="2.6" stroke-dasharray="7 5"/>
+<path d="M25 372l6 11h-12Z"/>
+<text x="46" y="384" class="legend" text-anchor="start">Ollama</text>
+<path d="M180 169.3l6 11h-12Z"/>
+<text x="180" y="384" class="legend" text-anchor="middle">86.8</text>
+<path d="M276 168.5l6 11h-12Z"/>
+<text x="276" y="384" class="legend" text-anchor="middle">87.2</text>
+<path d="M372 169.2l6 11h-12Z"/>
+<text x="372" y="384" class="legend" text-anchor="middle">86.9</text>
+<path d="M468 183.1l6 11h-12Z"/>
+<text x="468" y="384" class="legend" text-anchor="middle">81.2</text>
+<path d="M564 173.8l6 11h-12Z"/>
+<text x="564" y="384" class="legend" text-anchor="middle">85.0</text>
+<path d="M660 190.5l6 11h-12Z"/>
+<text x="660" y="384" class="legend" text-anchor="middle">78.2</text>
+<path d="M756 198.3l6 11h-12Z"/>
+<text x="756" y="384" class="legend" text-anchor="middle">75.0</text>
+<path d="M852 213.8l6 11h-12Z"/>
+<text x="852" y="384" class="legend" text-anchor="middle">68.6</text>
+</g>
+<g class="mlx" fill="currentColor">
+<polyline points="180,195.4 276,191.2 372,192.9 468,179.6 564,196.4 660,206.3 756,211.0 852,242.7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M12 406h26" stroke="currentColor" stroke-width="2.6"/>
+<rect x="20.5" y="401.5" width="9" height="9"/>
+<text x="46" y="412" class="legend" text-anchor="start">MLX-VLM</text>
+<rect x="175.5" y="190.9" width="9" height="9"/>
+<text x="180" y="412" class="legend" text-anchor="middle">78.6</text>
+<rect x="271.5" y="186.7" width="9" height="9"/>
+<text x="276" y="412" class="legend" text-anchor="middle">80.3</text>
+<rect x="367.5" y="188.4" width="9" height="9"/>
+<text x="372" y="412" class="legend" text-anchor="middle">79.6</text>
+<rect x="463.5" y="175.1" width="9" height="9"/>
+<text x="468" y="412" class="legend" text-anchor="middle">85.1</text>
+<rect x="559.5" y="191.9" width="9" height="9"/>
+<text x="564" y="412" class="legend" text-anchor="middle">78.2</text>
+<rect x="655.5" y="201.8" width="9" height="9"/>
+<text x="660" y="412" class="legend" text-anchor="middle">74.2</text>
+<rect x="751.5" y="206.5" width="9" height="9"/>
+<text x="756" y="412" class="legend" text-anchor="middle">72.3</text>
+<rect x="847.5" y="238.2" width="9" height="9"/>
+<text x="852" y="412" class="legend" text-anchor="middle">59.3</text>
+</g>
+<g class="cpp" fill="currentColor">
+<polyline points="180,176.8 276,178.2 372,180.1 468,183.3 564,185.4 660,191.6 756,204.2 852,228.0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-dasharray="3 4" stroke-linejoin="round"/>
+<path d="M12 434h26" stroke="currentColor" stroke-width="2.6" stroke-dasharray="3 4"/>
+<path d="M25 428l6 6-6 6-6-6Z"/>
+<text x="46" y="440" class="legend" text-anchor="start">llama.cpp</text>
+<path d="M180 170.8l6 6-6 6-6-6Z"/>
+<text x="180" y="440" class="legend" text-anchor="middle">86.2</text>
+<path d="M276 172.2l6 6-6 6-6-6Z"/>
+<text x="276" y="440" class="legend" text-anchor="middle">85.6</text>
+<path d="M372 174.1l6 6-6 6-6-6Z"/>
+<text x="372" y="440" class="legend" text-anchor="middle">84.9</text>
+<path d="M468 177.3l6 6-6 6-6-6Z"/>
+<text x="468" y="440" class="legend" text-anchor="middle">83.6</text>
+<path d="M564 179.4l6 6-6 6-6-6Z"/>
+<text x="564" y="440" class="legend" text-anchor="middle">82.7</text>
+<path d="M660 185.6l6 6-6 6-6-6Z"/>
+<text x="660" y="440" class="legend" text-anchor="middle">80.2</text>
+<path d="M756 198.2l6 6-6 6-6-6Z"/>
+<text x="756" y="440" class="legend" text-anchor="middle">75.0</text>
+<path d="M852 222.0l6 6-6 6-6-6Z"/>
+<text x="852" y="440" class="legend" text-anchor="middle">65.3</text>
 </g>
 </svg>

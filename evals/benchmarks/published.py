@@ -4,21 +4,31 @@ import csv
 import artifacts
 from statistics import mean, median
 import json
-from observations import AIR, EXCERPTS, GROUPS, advantage_table, load, load_q8, panel, q8_table, table
+from observations import (AIR, EXCERPTS, GROUPS, advantage_table, llama_memory, load, load_llama,
+                          load_q8, panel, q8_table, paired_table, table)
 
 ROOT = AIR.parents[1]
 
 
 def check_claims(readme):
-    rows, q8 = load(), load_q8()
-    for rendered in (advantage_table(rows, q8), table(rows), q8_table(q8), panel(rows)):
+    rows, q8, llama = load(), load_q8(), load_llama()
+    memory = llama_memory()
+    llama_results = paired_table(llama, {"MetalEngine": "MetalEngine", "llama.cpp": "llama.cpp"}, memory)
+    for rendered in (advantage_table(rows, q8, llama), table(rows), q8_table(q8), llama_results, panel(rows)):
         if readme.count(rendered) != 1:
             raise ValueError("README table differs from the recorded observations")
+    for label, peaks in memory.items():
+        reduction = f"{1-peaks['MetalEngine'][1]/peaks['llama.cpp'][1]:.0%}"
+        claim = "less resident memory at 32K" if label == "32K review" else "less on media"
+        if f"{reduction} {claim}" not in readme:
+            raise ValueError("Resident memory summary differs from the recorded measurements")
     for n in EXCERPTS:
         key = f"review-{n}"
         if not all(rows["MetalEngine"][key]["decodeTPS"] > rows[e][key]["decodeTPS"]
                    for e in ("Ollama", "MLX-VLM")):
             raise ValueError(f"Check decode headline at {n}")
+        if llama["MetalEngine"][key]["decodeTPS"] <= llama["llama.cpp"][key]["decodeTPS"]:
+            raise ValueError(f"Check paired llama.cpp decode claim at {n}")
         # Each comparison must beat both other engines at the same prompt length.
         if "32-0" in readme or "32–0" in readme:
             for field in ("firstTextMS", "wall", "processPeakMB"):
@@ -122,7 +132,8 @@ def check(current=False):
         print("Runtime sources, CLI worker and packaged shaders match")
     elif artifacts.runtime_digest(ROOT) != meta["runtimeSHA256"]:
         print("WARNING: runtime sources changed since the README benchmark")
-    print(f"README matches 278 main and 51 Q8 observations, worker SHA-256 {meta['worker']}")
+    print(f"README matches 278 main, 51 Q8, 34 llama.cpp and 14 resident memory observations. "
+          f"Main worker SHA-256 {meta['worker']}")
 
 
 if __name__ == "__main__":

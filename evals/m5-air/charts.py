@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(HERE.parent / "benchmarks"))
 from context_curve import EXCERPTS
-from observations import GROUPS, load
+from observations import GROUPS, load, load_llama
 
 
 def label(x, y, value, style="", anchor="start"):
@@ -65,16 +65,19 @@ def comparison(title):
 def overview():
     series = {e: {n: cases[f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
               for e, cases in load().items()}
+    paired = load_llama()
+    series["llama.cpp"] = {n: paired["llama.cpp"][f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
     title = "LFM3 Omni 2B on Apple M5 Air"
     lengths = list(EXCERPTS)
     longest = lengths[-1]
-    reference = max(("Ollama", "MLX-VLM"), key=lambda e: series[e][longest])
-    gain = series["MetalEngine"][longest] / series[reference][longest] - 1
+    reference = max(("Ollama", "MLX-VLM", "llama.cpp"), key=lambda e: series[e][longest])
+    metal = paired["MetalEngine"][f"review-{longest}"]["decodeTPS"] if reference == "llama.cpp" else series["MetalEngine"][longest]
+    gain = metal / series[reference][longest] - 1
     desc = "Decode speed in tokens per second. " + " ".join(
         f"{length:,} inputs: " + ", ".join(f"{e} {rates[length]:.1f}" for e, rates in series.items()) + "."
         for length in lengths)
     chart = [
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 424" role="img" aria-labelledby="title desc">',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 456" role="img" aria-labelledby="title desc">',
         f'<title id="title">{title} · Decode speed</title><desc id="desc">{escape(desc)}</desc>',
         """<style>
 text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -88,6 +91,7 @@ svg { color: #19222e }
 .metal { color: #e5520a }
 .ollama { color: #697785 }
 .mlx { color: #40669d }
+.cpp { color: #007e71 }
 .rate { font-weight: 700; font-size: 17px }
 .small { font-size: 15px; font-weight: 550 }
 @media (prefers-color-scheme: dark) {
@@ -96,47 +100,56 @@ svg { color: #19222e }
   .metal { color: #ff8749 }
   .ollama { color: #aeb8c4 }
   .mlx { color: #85b8fc }
+  .cpp { color: #54d5be }
 }
 </style>""",
         label(18, 33, title, "heading"),
-        label(18, 60, "Decode speed (tokens/s) · Batch 1 · 128 output tokens · One pass", "meta"),
+        label(18, 60, "Decode speed (tokens/s) · Batch 1 · 128 output tokens", "meta"),
         label(882, 33, f"{gain:+.0%} at 32K", "metal gain", "end"),
         label(882, 60, f"MetalEngine vs {reference}", "meta", "end"),
     ]
-    xs = [100 + 105*i for i in range(len(lengths))]
-    for tick in range(0, 121, 30):
-        y = 348 - 2*tick
-        chart += [f'<path class="grid" d="M60 {y}H880"/>', label(48, y+5, tick, "meta", "end")]
-    for x, length in zip(xs, lengths):
+    xs = [180 + 96*i for i in range(len(lengths))]
+
+    def y(rate):
+        return round(290 - (rate-40)*2.45, 1)
+
+    for tick in range(40, 121, 20):
+        chart += [f'<path class="grid" d="M144 {y(tick)}H890"/>', label(128, y(tick)+6, tick, "meta", "end")]
+    chart.append(label(16, 319, "Input tokens", "meta"))
+    for x, length in zip(xs, lengths, strict=True):
         text = str(length) if length < 1024 else f"{round(length/1024)}K"
-        chart += [f'<path class="grid" d="M{x} 98V348"/>', label(x, 375, text, "meta", "middle")]
-    chart.append(label(470, 409, "Input context (tokens)", "meta", "middle"))
+        chart += [f'<path class="grid" d="M{x} 86V290"/>', label(x, 319, text, "legend", "middle")]
+    chart.append('<path class="grid" d="M14 331H890"/>')
 
-    def marker(style, x, y):
+    def marker(style, x, top):
         if style == "metal":
-            return f'<circle cx="{x}" cy="{y}" r="6"/>'
+            return f'<circle cx="{x}" cy="{top}" r="5.5"/>'
         if style == "mlx":
-            return f'<rect x="{x-4.5}" y="{y-4.5}" width="9" height="9"/>'
-        return f'<path d="M{x} {y-6}l6 11h-12Z"/>'
+            return f'<rect x="{x-4.5}" y="{top-4.5}" width="9" height="9"/>'
+        if style == "cpp":
+            return f'<path d="M{x} {top-6}l6 6-6 6-6-6Z"/>'
+        return f'<path d="M{x} {top-6}l6 11h-12Z"/>'
 
-    for engine, style, key in [("MetalEngine", "metal", 96), ("MLX-VLM", "mlx", 282), ("Ollama", "ollama", 433)]:
+    # Keep values aligned with their context even where three lines overlap.
+    for i, (engine, style) in enumerate((("MetalEngine", "metal"), ("Ollama", "ollama"),
+                                          ("MLX-VLM", "mlx"), ("llama.cpp", "cpp"))):
         rates = series[engine]
-        if max(rates.values()) > 120:
+        if not all(40 <= r <= 125 for r in rates.values()):
             raise ValueError("Adjust the context chart scale")
-        points = [(x, round(348 - 2*rates[n], 1)) for x, n in zip(xs, lengths)]
-        coords = " ".join(f"{x},{y}" for x, y in points)
+        points = [(x, y(rates[n])) for x, n in zip(xs, lengths, strict=True)]
+        coords = " ".join(f"{x},{top}" for x, top in points)
         stroke = 'stroke="currentColor" stroke-width="' + ("4" if style == "metal" else "2.6") + '"'
         if style == "ollama":
             stroke += ' stroke-dasharray="7 5"'
+        if style == "cpp":
+            stroke += ' stroke-dasharray="3 4"'
+        row = 350 + i*28
         chart += [f'<g class="{style}" fill="currentColor">',
                   f'<polyline points="{coords}" fill="none" {stroke} stroke-linejoin="round"/>',
-                  f'<path d="M{key} 317h38" {stroke}/>', marker(style, key+19, 317),
-                  label(key+47, 323, engine, "legend")]
-        for (x, y), n in zip(points, lengths):
-            # Put the two close controls on opposite sides even when their lines cross.
-            lower = "Ollama" if series["MLX-VLM"][n] >= series["Ollama"][n] else "MLX-VLM"
-            chart += [marker(style, x, y), label(x, round(y+23 if engine == lower else y-13, 1), f"{rates[n]:.1f}",
-                                                 "rate" if style == "metal" else "small", "middle")]
+                  f'<path d="M12 {row}h26" {stroke}/>', marker(style, 25, row),
+                  label(46, row+6, engine, "legend")]
+        for (x, top), n in zip(points, lengths, strict=True):
+            chart += [marker(style, x, top), label(x, row+6, f"{rates[n]:.1f}", "rate" if i == 0 else "legend", "middle")]
         chart.append("</g>")
     return "\n".join([*chart, "</svg>", ""])
 

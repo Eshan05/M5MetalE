@@ -49,10 +49,11 @@ def worker(command):
         raise RuntimeError(f"Worker exited with {proc.returncode}")
 
 
-def measure(pid, call):
+def measure(pid, call, *, resident=False):
     # macOS RUSAGE_INFO_V4. Physical footprint and lifetime peak, decimal MB.
     usage = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
     samples = []
+    rss = []
     done = threading.Event()
 
     def poll():
@@ -61,6 +62,8 @@ def measure(pid, call):
             if usage(pid, 4, ctypes.byref(values)) != 0:
                 return
             samples.append([(clock() - start) * 1000, values[9] / 1e6, values[30] / 1e6])
+            if resident:
+                rss.append(values[8])  # ri_resident_size includes file-backed pages.
             if done.wait(.01):
                 return
 
@@ -76,6 +79,8 @@ def measure(pid, call):
     values = (ctypes.c_uint64 * 48)()
     if not samples or usage(pid, 4, ctypes.byref(values)) != 0:
         raise RuntimeError("Missing process memory samples")
+    if resident:
+        row["sampledRSSMB"] = max(*rss, values[8]) / 1e6
     return dict(**row, wall=elapsed, processPeakMB=values[30] / 1e6, samples=samples,
                 p95MB=sorted(x[1] for x in samples)[math.ceil(.95 * len(samples)) - 1])
 

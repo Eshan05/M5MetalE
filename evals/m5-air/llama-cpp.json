@@ -1,0 +1,103 @@
+{
+  "worker": "28fa863503f1ebfaf59099adc1c7416bb4d13a75469c86875f7d302e78fcf93b",
+  "gguf": "faee30fb688d077a32074f948b0ff24df3711d5225d14480522a7a87a73a7729",
+  "projector": "1800c20a0679321507db95b2d0d5e4a9f8451067b1db6c8ac392c39e60326948",
+  "model": "ad6befc33bd02140bc375d5fc31689aea2feb7c1fd0589e2ae4e57a8e216c118",
+  "runtimeSHA256": "d59588b7229f3b1200f025999d280d5d7d29e45839940e9db0925df6ceb42d7b",
+  "server": "63be245e4197bb319d641607996aeaf4b5f548e18b0dcfeef76bb233c69e846e",
+  "schedule": [
+    [
+      "text",
+      "MetalEngine",
+      [
+        "text-control",
+        "text-code",
+        "text-explain",
+        "review-256",
+        "review-512",
+        "review-1024",
+        "review-2049"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "text",
+      "llama.cpp",
+      [
+        "text-control",
+        "text-code",
+        "text-explain",
+        "review-256",
+        "review-512",
+        "review-1024",
+        "review-2049"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "media",
+      "MetalEngine",
+      [
+        "shapes1024",
+        "screen-highlight",
+        "ocr768",
+        "earth-nasa",
+        "mixed-amount",
+        "spoken-jpeg"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "media",
+      "llama.cpp",
+      [
+        "shapes1024",
+        "screen-highlight",
+        "ocr768",
+        "earth-nasa",
+        "mixed-amount",
+        "spoken-jpeg"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "long",
+      "llama.cpp",
+      [
+        "review-4096",
+        "review-8192",
+        "review-16384"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "long",
+      "MetalEngine",
+      [
+        "review-4096",
+        "review-8192",
+        "review-16384"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "long",
+      "MetalEngine",
+      [
+        "review-32585"
+      ],
+      "Now drawing from 'AC Power'"
+    ],
+    [
+      "long",
+      "llama.cpp",
+      [
+        "review-32585"
+      ],
+      "Now drawing from 'AC Power'"
+    ]
+  ],
+  "workload": "815c111772fafa35871aced955938c296ba2f0384842a6b3f10d69715083fd7e",
+  "csvSHA256": "da18f7a8b02690b0ff15bd84b9c0c600ddf21dadab539e518fed764c3b7e07f7",
+  "rowsSHA256": "78a9e716c68d7cccd15fee5fcca21d1717260bf4bb6b02d438224d5e90f6ae2e"
+}
