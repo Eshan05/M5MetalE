@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from statistics import mean, median, harmonic_mean
 
+from context_curve import read_curve
+
 AIR = Path(__file__).resolve().parents[1] / "m5-air"
 RELEASE = AIR / "rerun-2026-12-14/summary.json"
 CONTROL = ("text-control", "shapes1024", "mixed-amount", "asr-negation")
@@ -116,10 +118,17 @@ def stream_metrics(stream):
     return metrics
 
 
-def published():
+def context_metrics(path):
+    return {f"{engine}.context.{length}.decodeTPS": rate
+            for engine, series in read_curve(path).items() for length, rate in series.items()}
+
+
+def published(*, historical=False):
     result = release_metrics(json.loads(RELEASE.read_bytes()))
-    result.update(kernel_metrics())
-    result.update(prefill_metrics())
+    result.update(context_metrics(AIR / "context.csv"))
+    if historical:
+        result.update(kernel_metrics())
+        result.update(prefill_metrics())
     # The public API and original generator have different timing boundaries.
     score = subprocess.check_output([sys.executable, "-B", AIR / "mlx-vlm-32k/score.py"])
     result.update(stream_metrics(json.loads(score)))
@@ -278,6 +287,8 @@ def delta(now, reference):
 
 def regressions(current, previous):
     require(previous["schema"] == current["schema"] and previous["status"] == "passed", "previous snapshot")
+    if current["run"].get("publicWorkload") != previous["run"].get("publicWorkload"):
+        raise ValueError("Incompatible public panel")
     for field in ("mode", "chip", "model", "mlxModel", "workload"):
         require(current["run"][field] == previous["run"][field], "incompatible " + field)
     if "metrics" in current:
@@ -328,6 +339,21 @@ def http_queue(records, metrics, checks):
     checks["http.sampled.endColor"] = trials[None, "two_still_alternate_wording"]["actual"].strip().lower() == "blue"
 
 
+def single_pass_reference():
+    """Same units as compare_requests. Keep repeated benchmarks in a separate column."""
+    from observations import load
+    result = {}
+    for engine, cases in load().items():
+        for name, row in cases.items():
+            prefix = "public." if name.startswith(("IFEval-", "RULER-", "OCRBench-", "OmniBench-")) else ""
+            for field in ("wall", "firstTextMS", "p95MB", "processPeakMB", "decodeTPS"):
+                if row[field] != "":
+                    result[f"{prefix}{engine}.{name}.{field}"] = row[field]
+            if name.startswith("review-"):
+                result[f"{engine}.context.{row['input']}.decodeTPS"] = row["decodeTPS"]
+    return result
+
+
 def report(out, info, groups, previous):
     from compare import schedule
     full = info["mode"] == "full"
@@ -342,6 +368,12 @@ def report(out, info, groups, previous):
     checks.update({f"video.endColor.{k}": v for k, v in video.items()})
     failures = []
     if full:
+        panel = json.loads((out / "public/once.json").read_bytes())
+        require(panel["run"]["worker"] == info["artifacts"]["release"]["lfm3-check"] and
+                panel["run"]["workload"] == info["publicWorkload"] and
+                panel["requests"] == len(panel["checks"]) == 144, "external comparisons")
+        checks.update({"public." + k: v for k, v in panel["checks"].items()})
+        metrics.update({"public." + k: v for k, v in panel["metrics"].items()})
         release = json.loads((out / "release.json").read_bytes())
         failures.extend(release_failures(release, json.loads(RELEASE.read_bytes())))
         metrics.update(release_metrics(release))
@@ -358,6 +390,7 @@ def report(out, info, groups, previous):
                 metrics["metal.long." + name + ".tok_s"] = trial["tok_s"]
         http_admission(lines(out / "http-admission.jsonl"), metrics)
         extras(out, metrics, checks)
+        metrics.update(context_metrics(out / "context/context.csv"))
         metrics.update(kernel_metrics(out))
         metrics.update(additional_metrics(out))
         for r in lines(AIR.parent / "long-context/results/scored.jsonl"):
@@ -369,10 +402,10 @@ def report(out, info, groups, previous):
             if not value:
                 failures.append(key)
     require(all(math.isfinite(v) for v in metrics.values()), "finite metrics")
-    current = dict(schema=1, run=info, requests=len(rows), metrics=metrics, checks=checks)
+    current = dict(schema=1, run=info, requests=len(rows) + (144 if full else 0), metrics=metrics, checks=checks)
     old = json.loads(previous.read_bytes()) if previous else None
     if full:
-        require(published().keys() <= metrics.keys(), "published metrics missing")
+        require(published(historical=True).keys() <= metrics.keys(), "published metrics missing")
     if old:
         current["conditionsChanged"] = [k for k in ("powerSource", "lowPowerMode")
                                         if old["run"].get(k) != info.get(k)]
@@ -383,23 +416,26 @@ def report(out, info, groups, previous):
                                      if old["run"].get(k) != info.get(k)]
     current.update(status="failed" if failures else "passed", regressions=sorted(set(failures)))
     (out / "snapshot.json").write_text(json.dumps(current, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    reference = published()
+    reference = published(historical=info["mode"] == "full")
+    observed = single_pass_reference()
     header = [f"## M5 {info['mode']} · {current['status']}", "",
               f"Revision `{info['commit'][:12]}` · source `{info['source'][:12]}` · {info['started']}",
-              f"{len(rows)} measured comparison requests. {sum(checks.values())}/{len(checks)} answer checks passed.",
+              f"Release worker SHA-256 `{info['artifacts']['release']['lfm3-check']}`",
+              f"{current['requests']} measured comparison requests. {sum(checks.values())}/{len(checks)} answer checks passed.",
               f"macOS {info['macOS']} · MLX / MLX-VLM {info['mlx']} · {info['ollama']}",
               "Changed versions · " + (", ".join(current["versionChanges"]) or "none") if old else "",
               f"{info.get('powerSource', 'Power source unrecorded')} · Low Power Mode {info.get('lowPowerMode', 'unrecorded')}",
               "Local edits included." if info["dirty"] else "Clean checkout.",
               "Power settings differ from the previous run." if current.get("conditionsChanged") else "",
+              "Timing deltas are advisory. The single-pass column uses one observation per case.",
               "Positive changes mean a larger number. Latency, memory and energy favor smaller numbers.",
               ("Compared with the published measurements." if full else "Smoke only. No full performance claims refreshed.") if not old else
               f"Prior snapshot from {old['run']['started']} at `{old['run']['commit'][:12]}`.",
-              "", "### Regressions", ", ".join(current["regressions"]) or "None detected.",
+              "", "### Correctness regressions", ", ".join(current["regressions"]) or "None detected.",
               "", "### Unmet checks", ", ".join(sorted(k for k,v in checks.items() if not v)) or "None.",
-              "", "### Measurements", "", "| Metric | This run | Prior (change) | Published (change) |",
-              "|---|---:|---:|---:|"]
-    table = [f"| {k} | {v:,.3f} | {delta(v, old['metrics'].get(k) if old else None)} | {delta(v, reference.get(k))} |"
+              "", "### Measurements", "", "| Metric | This run | Prior (change) | Repeated (change) | Single pass (change) |",
+              "|---|---:|---:|---:|---:|"]
+    table = [f"| {k} | {v:,.3f} | {delta(v, old['metrics'].get(k) if old else None)} | {delta(v, reference.get(k))} | {delta(v, observed.get(k))} |"
              for k, v in sorted(metrics.items(), key=lambda item: (item[0] not in reference, item[0]))]
     (out / "summary.md").write_text("\n".join(header+table)+"\n")
     print(header[0])

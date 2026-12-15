@@ -5,7 +5,7 @@ mode=$1
 out=$2
 a="$PWD/evals/m5-air"
 h="$a/historical"
-b="$PWD/.build/release"
+b="${METAL_TEST_LIB:?missing diagnostic library}"
 p="$out/probes"
 mkdir "$p"
 cp -R "$b/MetalEngine_MetalEngine.bundle" "$p/"

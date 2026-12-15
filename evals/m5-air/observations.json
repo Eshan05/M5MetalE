@@ -1,0 +1,39 @@
+{
+  "model": "ad6befc33bd02140bc375d5fc31689aea2feb7c1fd0589e2ae4e57a8e216c118",
+  "mlxModel": "e459833dac73a6ad1ee4077b5307579d6aac632d08faa538e4a49144f4ef2f82",
+  "source": "e4653570243b0131c9ff03d78e12e67d2653f35fe84a8240ff1679831e4211ca",
+  "commit": "b942557a59806256f9ea1a4a624ca116a84a4680",
+  "dirty": true,
+  "packageSHA256": "ed537e93681f030d1ef7524bbcfdf5e2aa263662f0773d647c8d1a76ac9c3654",
+  "swift": "swift-driver version: 1.148.6 Apple Swift version 6.3.3 (swiftlang-6.3.3.1.3 clang-2100.1.1.101)",
+  "macOS": "26.6",
+  "mlx": "0.32.5 0.8.4",
+  "ollama": "Warning: client version is 0.40.19",
+  "chip": "Apple M5",
+  "worker": "2699569533e86f435709802a8c0c922bf4f7de84b6b98ffd895063d56c82f4bd",
+  "shaders": {
+    "MetalEngine_MetalEngine.bundle/Shaders/audio_tensorops.metal": "ee0e7a736d2e28005dc620aa4e1440652b05d5834f9cecc2fcc553f14ba6aef6",
+    "MetalEngine_MetalEngine.bundle/Shaders/gemv.metal": "ff6476c01b74a14095ca2660678012d69847d856d2313678eab45798e1bc1efd",
+    "MetalEngine_MetalEngine.bundle/Shaders/lfm3_gqa.metal": "1469b76167d60eb303b64256949474ea151bc47078a3dd2ad67968259cf1fbe0",
+    "MetalEngine_MetalEngine.bundle/Shaders/lfm3_ops.metal": "b7193ab1596410f831db1bf694c9ed76ba3b88fb3e8484512adf62503f4d550e",
+    "MetalEngine_MetalEngine.bundle/Shaders/lfm3_prefill.metal": "d976127d4b8d184459db79827b3f620f9e1366a23690d5d8bd2287da848e171d",
+    "MetalEngine_MetalEngine.bundle/Shaders/lfm3_prepare.metal": "475cbf9d75f6dfbf9db9641fc4cb7c7ba2ff63e9f7c38f7d2d095bdf03f569dd",
+    "MetalEngine_MetalEngine.bundle/Shaders/nvfp4_gemv.metal": "f7c92b2f5008df7a79b7fafc996ff488d75908dbf7b8b45fbfd4de6e932f287e",
+    "MetalEngine_MetalEngine.bundle/Shaders/speech_depth.metal": "8c4452eb32e25588b2c58d58f7a9d02bfd71ecc49a3132f9d77f0a13114470f2",
+    "MetalEngine_MetalEngine.bundle/Shaders/vector_add.metal": "3cf5ff767ced6c6da01801767da1af28cc9165892f24fee0084c5860c019d653",
+    "MetalEngine_MetalEngine.bundle/Shaders/vision_attention.metal": "4b54203018ac13032f23a9606c53c1ca81e5359965bb84ad6743db35f8ddb575",
+    "MetalEngine_MetalEngine.bundle/Shaders/vision_ops.metal": "d8ca2ee9878c81f081017ea56fdae96b8e9aaee072817d5cc37c44d620a1eeca"
+  },
+  "runtimeSHA256": "d59588b7229f3b1200f025999d280d5d7d29e45839940e9db0925df6ceb42d7b",
+  "once": {
+    "requests": 134,
+    "workload": "e2aa99fd0b52e4c43e3f8653e62ee99479ad8d563a476fa038476b2d03543e4c",
+    "rowsSHA256": "a8175534cc67faa09c44daeb6da32a0ab89ed425c5d54743b7d26b5786e9d2d8"
+  },
+  "public": {
+    "requests": 144,
+    "workload": "9afceba003f54b30d0c19fabb985a7db55549556cf17a149953d5755e17a3e79",
+    "rowsSHA256": "fb06aef04bd6a62ee480d12bab4326e6c79cab4e227eb2ba2b9b1f8d4aff7f9a"
+  },
+  "csvSHA256": "4b969fc0e32566c8b886f2892ede17b458720a700aa6fb6d021e71a6f1a779f4"
+}

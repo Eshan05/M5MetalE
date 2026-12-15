@@ -24,7 +24,7 @@ for variant in current unfused unbanded ungrouped schedule; do
     done
     if [[ "$mode" == plan && "$variant" != current ]]; then continue; fi
     if [[ "$variant" == current ]]; then
-        b="$PWD/.build/release"
+        b="${METAL_TEST_LIB:?missing diagnostic library}"
     else
         swift build --package-path "$root" -c release -j 3 -Xswiftc -enable-testing --product lfm3-check
         b="$root/.build/release"

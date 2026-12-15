@@ -6,7 +6,9 @@ import shutil
 import subprocess
 import sys
 
+import artifacts
 import compare as bench
+from context_curve import EXCERPTS
 
 MODE, DEST, *previous = sys.argv[1:]
 OUT = Path(DEST)
@@ -26,15 +28,59 @@ REVIEW = AIR / "mlx-vlm-32k"
 FULL = MODE == "full"
 TEMP = Path.cwd().parent
 stages = []
+release = Path(".build/release")
+testing = TEMP / "diagnostics/release"
+pinned = {}
+
+
+def guard(label):
+    if not pinned:
+        return
+    artifacts.verify(release, pinned["release"])
+    if "diagnostics" in pinned:
+        artifacts.verify(testing, pinned["diagnostics"], testing=True)
+    power = output("pmset", "-g", "batt").splitlines()
+    with (OUT / "power.log").open("a") as log:
+        print(label, *power, file=log)
+
+
+def pin_build(info):
+    manifest = OUT / "release-hashes.json"
+    if MODE == "plan":
+        stage("release-build", "swift", "build", "-c", "release", "-j", "3")
+        pinned["release"] = artifacts.inventory(release)
+    else:
+        os.environ["METAL_RELEASE_MANIFEST"] = str(manifest)
+        stage("package", "./scripts/check.sh", "--m5")
+        del os.environ["METAL_RELEASE_MANIFEST"]
+        pinned["release"] = json.loads(manifest.read_bytes())
+        bundle = Path(".build/dist/MetalEngine-macos-arm64.tar.gz")
+        shutil.copyfile(bundle, OUT / bundle.name)
+        info["packageSHA256"] = artifacts.digest(OUT / bundle.name)
+        shutil.copyfile(".build/http-queue.jsonl", OUT / "http-queue.jsonl")
+        shutil.copyfile(".build/video-accuracy.json", OUT / "video-accuracy.json")
+    guard("release")
+    if MODE != "smoke":
+        stage("diagnostic-library", "swift", "build", "-c", "release", "-j", "3",
+              "--target", "MetalEngine", "--scratch-path", testing.parent, "-Xswiftc", "-enable-testing")
+        os.environ["METAL_TEST_LIB"] = str(testing)
+        pinned["diagnostics"] = artifacts.inventory(testing, testing=True)
+        for name, sha in pinned["diagnostics"].items():
+            if name.startswith("MetalEngine_MetalEngine.bundle/") and sha != pinned["release"].get(name):
+                raise ValueError(f"Diagnostic resource differs: {name}")
+    info["artifacts"] = pinned
+    (OUT / "revision.json").write_text(json.dumps(info, indent=2))
 
 
 def stage(name, *args, data=None, stdin=None, allowed=(0,)):
+    guard("before " + name)
     print(name, flush=True)
     path = OUT / (name + ".log")
     with path.open("xb") as log:
         result = subprocess.run(args, stdin=stdin, stdout=log if not data else data, stderr=log)
     if result.returncode not in allowed:
         raise RuntimeError(f"{name} failed, see {path}")
+    guard("after " + name)
     stages.append(name)
     (OUT / "completed.json").write_text(json.dumps(stages))
     return result.returncode
@@ -99,10 +145,10 @@ def extras():
         with (OUT / (name + ".csv")).open("xb") as data:
             stage(name, *PY, "evals/opencode/prefix.py", *flags, data=data)
     stage("ollama-context", *PY, "evals/long-context/run.py", "ollama", "--output", OUT / "ollama-context.jsonl")
-    for name, args in (("preprocess_reference", []), ("vision_reference", ["14","22","ref/image_test_patches.bin","ref/vision_mlx_1422.npy"]),
+    for name, args in (("preprocess_reference", []), ("vision_reference", ["14","22","evals/reference/image_test_patches.bin","evals/reference/vision_mlx_1422.npy"]),
                        ("image_logits_reference", []), ("audio_features_reference", []),
                        ("audio_encoder_reference", ["249"])):
-        stage(name, bench.PYTHON, "-B", "ref/" + name + ".py", *args)
+        stage(name, bench.PYTHON, "-B", "evals/reference/" + name + ".py", *args)
     for name, script, flags in (("listen", "listen_latency", [".build/release/lfm3-check", "--rounds", "2"]),
                                 ("names", "listen_names", [TEMP / "voices"])):
         with (OUT / (name + ".jsonl")).open("xb") as data:
@@ -127,7 +173,8 @@ def extras():
 
 def main():
     info = json.loads((OUT / "revision.json").read_bytes())
-    info.update(mode=MODE, model=bench.collect.run.METADATA["checkpointManifestSHA256"],
+    info.update(mode=MODE, runtimeSHA256=artifacts.runtime_digest(Path.cwd()),
+                model=bench.collect.run.METADATA["checkpointManifestSHA256"],
                 mlxModel=bench.check_models(), macOS=output("sw_vers", "-productVersion"),
                 swift=output("swift", "--version").splitlines()[0],
                 ollama=output("ollama", "--version").splitlines()[-1],
@@ -136,6 +183,11 @@ def main():
                 python=sys.version.split()[0])
     groups = bench.matrix(MODE != "smoke", TEMP)
     info["workload"] = bench.workload_digest(groups)
+    if MODE != "smoke":
+        from public_cases import load
+        panel = Path(os.environ.get("METALENGINE_PUBLIC", Path.home() / "Dev/Data/MetalEngine/public-v1")).resolve()
+        external = load(panel)
+        info["publicWorkload"] = bench.workload_digest(external)
     if previous:
         from results import regressions
         regressions(dict(run=info, schema=1, checks={}), json.loads(Path(previous[0]).read_bytes()))
@@ -152,7 +204,10 @@ def main():
     if plan["count"] != (15 if MODE == "smoke" else 412):
         raise ValueError("Unexpected request coverage. Review the plan and comparison contract.")
     if MODE != "smoke":
-        plan.update(context=[r["name"] for r in bench.collect.run.fixtures()],
+        plan["external"] = dict(requests=3 * sum(map(len, external.values())),
+                                cases=[t["name"] for group in external.values() for t in group])
+        plan.update(contextCurve=dict(inputTokens=list(EXCERPTS), outputTokens=128, rounds=3),
+                    context=[r["name"] for r in bench.collect.run.fixtures()],
                     mlxAdditional=dict(batches=8, speech=24, context=7),
                     regression=dict(archiveDocuments=22, documents=8, linked=12, controls=40, names=18, live=8),
                     historical=["tile-search", "attention", "ffn", "vision", "energy", "sweep", "profile",
@@ -160,18 +215,21 @@ def main():
         plan.update(httpQueue=["four", "late", "native", "two_still_alternate_wording", "admission"], prefix=PREFIX, prefill=["schedule","grouped","banded","swiglu"], publicStream32K=True)
         stage("stream-archive", *PY, REVIEW / "score.py")
     (OUT / "plan.json").write_text(json.dumps(plan, indent=2))
+    pin_build(info)
     if MODE != "plan":
-        stage("package", "./scripts/check.sh", "--m5")
-        shutil.copyfile(".build/http-queue.jsonl", OUT / "http-queue.jsonl")
-        shutil.copyfile(".build/video-accuracy.json", OUT / "video-accuracy.json")
         bench.compare(groups, FULL, OUT)
+        guard("matrix")
     if MODE != "smoke":
         prepare()
     if MODE == "plan":
-        print(f"Validated full plan for {plan['count']} comparison requests plus {len(SUITES)} release suites.")
+        print(f"Validated full plan for {plan['count']} comparison requests, 144 public subset requests, "
+              f"{len(EXCERPTS) * len(bench.ENGINES) * plan['contextCurve']['rounds']} context trials "
+              f"and {len(SUITES)} release suites.")
         return
     if FULL:
+        stage("public-subsets", *PY, "evals/benchmarks/once.py", OUT, OUT / "public", "--external", panel)
         replay()
+        stage("context-curve", *PY, "evals/benchmarks/context_curve.py", OUT / "context")
         bench.mlx_controls(OUT)
         os.environ["MLX_OMNI_PATH"] = str(bench.MODEL)
         with (OUT / "stream.jsonl").open("xb") as data:
@@ -180,6 +238,7 @@ def main():
             stage("stream-score", *PY, REVIEW / "score.py", OUT / "stream.jsonl", data=data)
 
         extras()
+    guard("report")
     from results import report
     report(OUT, info, groups, Path(previous[0]) if previous else None)
 
