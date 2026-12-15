@@ -22,29 +22,62 @@ Run text, images, video and speech with Swift and custom Metal kernels tuned for
 
 ## Results on the M5 Air
 
-On a 24 GB M5 MacBook Air, MetalEngine finished a **32K code review in 15.23 s**, before either competitor streamed its first text. Across six media requests, it used **60% less peak worker memory than Ollama** and **64% less than MLX-VLM**.
+On a 24 GB M5 MacBook Air, MetalEngine finished a **32K code review in 15.23 s** using **1.63 GB** of peak memory. That’s **20.43 s sooner than Ollama**.
 
-On that review, MetalEngine started streaming **1.96 s sooner than MLX-VLM** and finished **2.80 s sooner than MLX-VLM** and **20.43 s sooner than Ollama**.
+| MetalEngine advantage | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |
+|---|---:|---:|---:|
+| Decode at 256 tokens | 1.36× | 1.43× | 1.09× |
+| Decode at 32K | 1.42× | 1.83× | 1.55× |
+| 2K review · full reply | 1.74× | 1.45× | 1.28× |
+| 32K review · first text | 2.43× | 1.40× | 1.43× |
+| [32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply | 2.34× | 1.43× | 1.44× |
+| [Image question](#images-audio-and-memory) | 2.24× | 1.02× | 1.02× |
+| [Spoken question + image](#images-audio-and-memory) | 2.50× | 1.14× | 1.14× |
+| 32K review · peak memory | 60% less | 68% less | 76% less |
+| Media · peak memory | 60% less | 65% less | 67% less |
+| Text energy per token | 34% less | 15% less | 16% less |
 
-| Workload | MetalEngine | Ollama | MLX-VLM | vs Ollama | vs MLX-VLM |
-|---|---:|---:|---:|---:|---:|
-| Decode at 256 tokens | **118.0 tok/s** | 86.8 tok/s | 78.6 tok/s | 1.36× | 1.50× |
-| Decode at 32K | **97.5 tok/s** | 68.6 tok/s | 59.3 tok/s | 1.42× | 1.64× |
-| 2K review · full reply | **1.87 s** | 3.25 s | 2.36 s | 1.74× | 1.26× |
-| 32K review · first text | **13.92 s** | 33.81 s | 15.88 s | 2.43× | 1.14× |
-| [32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply | **15.23 s** | 35.66 s | 18.02 s | 2.34× | 1.18× |
-| [Image question](#images-audio-and-memory) | **1.06 s** | 2.37 s | 1.09 s | 2.24× | 1.03× |
-| [Spoken question + image](#images-audio-and-memory) | **1.32 s** | 3.29 s | 1.50 s | 2.50× | 1.14× |
-| 32K review · peak memory | **1.63 GB** | 4.05 GB | 5.04 GB | 60% less | 68% less |
-| Media · peak memory | **1.89 GB** | 4.69 GB | 5.24 GB | 60% less | 64% less |
-| Text energy per token | **163.3 mJ** | 246.0 mJ | 203.8 mJ | 34% less | 20% less |
+<details>
+<summary>Full measurements</summary>
+
+**LFM3 Omni across three engines**
+
+| Workload | MetalEngine | Ollama | MLX-VLM BF16 |
+|---|---:|---:|---:|
+| Decode at 256 tokens | **118.0 tok/s** | 86.8 tok/s | 78.6 tok/s |
+| Decode at 32K | **97.5 tok/s** | 68.6 tok/s | 59.3 tok/s |
+| 2K review · full reply | **1.87 s** | 3.25 s | 2.36 s |
+| 32K review · first text | **13.92 s** | 33.81 s | 15.88 s |
+| 32K review · full reply | **15.23 s** | 35.66 s | 18.02 s |
+| Image question | **1.06 s** | 2.37 s | 1.09 s |
+| Spoken question + image | **1.32 s** | 3.29 s | 1.50 s |
+| 32K review · peak memory | **1.63 GB** | 4.05 GB | 5.04 GB |
+| Media · peak memory | **1.89 GB** | 4.69 GB | 5.24 GB |
+| Text energy per token | **163.3 mJ** | 246.0 mJ | 203.8 mJ |
+
+MetalEngine started streaming **1.96 s sooner than MLX-VLM** and finished **2.80 s sooner than MLX-VLM** on the 32K review. Across six media requests, it used **60% less peak worker memory than Ollama** and **64% less than MLX-VLM**.
+
+**MLX-VLM precision comparison**
+
+| Workload | MetalEngine | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |
+|---|---:|---:|---:|
+| Decode at 256 tokens | 120.6 tok/s | 84.6 tok/s | 111.1 tok/s |
+| Decode at 32K | 93.9 tok/s | 51.2 tok/s | 60.6 tok/s |
+| 2K review · full reply | 1.64 s | 2.37 s | 2.10 s |
+| 32K review · first text | 15.86 s | 22.16 s | 22.72 s |
+| 32K review · full reply | 17.21 s | 24.64 s | 24.81 s |
+| Image question | 1.01 s | 1.03 s | 1.04 s |
+| Spoken question + image | 1.28 s | 1.46 s | 1.46 s |
+| 32K review · peak memory | 1.63 GB | 5.04 GB | 6.84 GB |
+| Media · peak memory | 1.89 GB | 5.45 GB | 5.71 GB |
+| Text energy per token | 168.9 mJ | 198.9 mJ | 201.7 mJ |
+
+[Measurements](evals/m5-air/observations.csv) · [MLX-VLM configurations](docs/PERFORMANCE.md#mlx-vlm-q8) · [Build and model hashes](evals/m5-air/observations.json) · [Method](docs/PERFORMANCE.md)
+
+</details>
 
 > [!NOTE]
-> [BaseRT](https://github.com/basecompute/baseRT/blob/main/docs/guides/converting.md#supported-architectures) does not currently support LFM3 Omni. Thus, uncomparable.
-
-One warm pass per case with Ollama 0.40.19 and MLX-VLM 0.8.4. Each review generated 128 tokens. Image and spoken-question times average four and two complete replies respectively. The last two columns show MetalEngine’s speedup or savings, calculated before rounding.
-
-[Measurements](evals/m5-air/observations.csv) · [Build and model hashes](evals/m5-air/observations.json) · [Method](docs/PERFORMANCE.md)
+> [BaseRT](https://github.com/basecompute/baseRT/blob/main/docs/guides/converting.md#supported-architectures) does not currently support LFM3 Omni.
 
 ## Quick start
 

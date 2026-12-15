@@ -4,14 +4,14 @@ import csv
 import artifacts
 from statistics import mean, median
 import json
-from observations import AIR, EXCERPTS, GROUPS, load, panel, table
+from observations import AIR, EXCERPTS, GROUPS, advantage_table, load, load_q8, panel, q8_table, table
 
 ROOT = AIR.parents[1]
 
 
 def check_claims(readme):
-    rows = load()
-    for rendered in (table(rows), panel(rows)):
+    rows, q8 = load(), load_q8()
+    for rendered in (advantage_table(rows, q8), table(rows), q8_table(q8), panel(rows)):
         if readme.count(rendered) != 1:
             raise ValueError("README table differs from the recorded observations")
     for n in EXCERPTS:
@@ -27,7 +27,7 @@ def check_claims(readme):
                     raise ValueError(f"Check {field} headline at {n}")
     if len(EXCERPTS) != 8 or "all eight decode tests" not in readme:
         raise ValueError("Missing context sweep claim")
-    lead = readme.split("## Results on the M5 Air", 1)[1].split("| Workload |", 1)[0]
+    lead = readme.split("## Results on the M5 Air", 1)[1].split("## Quick start", 1)[0]
     peak = {e: max(cases[n]["processPeakMB"] for n in GROUPS["image"] + GROUPS["mixed"])
             for e, cases in rows.items()}
     review = rows["MetalEngine"]["review-32585"]
@@ -40,6 +40,8 @@ def check_claims(readme):
     first = rows["MLX-VLM"]["review-32585"]["firstTextMS"] - review["firstTextMS"]
     if f"{first / 1000:.2f} s sooner than MLX-VLM" not in lead:
         raise ValueError("32K first text advantage")
+    if f"**{review['processPeakMB']/1000:.2f} GB** of peak memory" not in lead:
+        raise ValueError("32K peak memory")
     if f"32K code review in {review['wall']:.2f} s" not in lead:
         raise ValueError("32K completion time")
 
@@ -74,6 +76,8 @@ def check_details(readme):
 
 
 def check_performance_notes(notes):
+    if notes.count(q8_table(load_q8())) != 1:
+        raise ValueError("MLX-VLM precision table differs from the paired measurements")
     with (AIR / "mlx-vlm-text.csv").open() as f:
         samples = list(csv.DictReader(f))
     for label, lengths, n in (("Code and explanation", {29,34}, 8), ("Code review, 2,049", {2049}, 4),
@@ -118,7 +122,7 @@ def check(current=False):
         print("Runtime sources, CLI worker and packaged shaders match")
     elif artifacts.runtime_digest(ROOT) != meta["runtimeSHA256"]:
         print("WARNING: runtime sources changed since the README benchmark")
-    print(f"README matches 278 observations, worker SHA-256 {meta['worker']}")
+    print(f"README matches 278 main and 51 Q8 observations, worker SHA-256 {meta['worker']}")
 
 
 if __name__ == "__main__":

@@ -52,7 +52,17 @@ def power():
     return subprocess.check_output(["pmset", "-g", "batt"], text=True).strip()
 
 
-def run(package, out, resume=False, external=None):
+def q8_schedule(tasks):
+    plan = json.loads((bench.AIR / "mlx-q8.json").read_bytes())
+    blocks = {str(i): [tasks[n] for n in names]
+              for i, (_, names, _) in enumerate(plan["schedule"])}
+    if bench.workload_digest(blocks, dict.fromkeys(blocks, 1)) != plan["workload"]:
+        raise ValueError("Q8 prompts or media changed")
+    return [(group, i, engine, blocks[str(i)])
+            for i, (group, _, engines) in enumerate(plan["schedule"]) for engine in engines]
+
+
+def run(package, out, resume=False, external=None, mlx_q8=False):
     info = json.loads((package / "revision.json").read_bytes())
     if bench.check_models() != info["mlxModel"]:
         raise ValueError("MLX-VLM model differs from packaged run")
@@ -69,11 +79,16 @@ def run(package, out, resume=False, external=None):
             groups = load(external)
         else:
             groups = cases(folder)
-        seq = list(bench.schedule(groups, False))
-        keys = [(g, i, e, t["name"]) for g, i, e, tasks in seq for t in tasks]
         tasks = {t["name"]: t for ts in groups.values() for t in ts}
+        seq = q8_schedule(tasks) if mlx_q8 else list(bench.schedule(groups, False))
+        keys = [(g, i, e, t["name"]) for g, i, e, batch in seq for t in batch]
         revision = dict(worker=info["artifacts"]["release"]["lfm3-check"], package=info["packageSHA256"],
                         model=info["model"], count=len(keys), workload=bench.workload_digest(groups))
+        if mlx_q8:
+            manifest = bench.AIR / "mlx-q8.json"
+            revision.update(workload=json.loads(manifest.read_bytes())["workload"],
+                            q8Plan=artifacts.digest(manifest),
+                            adapter=artifacts.digest(bench.HERE / "vlm.py"))
         record = out / "revision.json"
         raw = out / "requests.jsonl"
         if raw.exists() and not record.exists():
@@ -81,7 +96,7 @@ def run(package, out, resume=False, external=None):
         if record.exists() and json.loads(record.read_bytes()) != revision:
             raise ValueError("Resume would mix builds or workloads")
         record.write_text(json.dumps(revision, indent=2))
-        if not external and info["mode"] == "full" and not raw.exists() and (package / "requests.jsonl").exists():
+        if not external and not mlx_q8 and info["mode"] == "full" and not raw.exists() and (package / "requests.jsonl").exists():
             # Reuse the first measured block only when its workload digest and executable match.
             original = dict(groups, long=groups["long"][:1])
             if info["workload"] != bench.workload_digest(original):
@@ -131,8 +146,10 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--external", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--external", type=Path)
+    mode.add_argument("--mlx-q8", action="store_true", help="Replay the paired 51-request MLX-VLM Q8 comparison")
     args = parser.parse_args()
     os.umask(0o077)
     os.environ.update(OLLAMA_NO_CLOUD="1", HF_HUB_OFFLINE="1", NO_PROXY="localhost,127.0.0.1")
-    run(args.package.resolve(), args.output.resolve(), args.resume, args.external)
+    run(args.package.resolve(), args.output.resolve(), args.resume, args.external, args.mlx_q8)

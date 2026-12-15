@@ -4,12 +4,35 @@
 
 ## Single-pass comparison
 
-The lead table, decode and energy charts, media comparison and answer scores in the [README](../README.md) use [278 measurements](../evals/m5-air/observations.csv) from one packaged worker with [recorded hashes](../evals/m5-air/observations.json). The main matrix has 134 observations. Another 144 cover [48 external prompts](../evals/benchmarks/#diagnostic-coverage). Each engine received one timed request per supported case after warmup. The machine was on AC during the comparison. Engine order was fixed. These observations describe a single pass and do not estimate run-to-run variability.
+The original three-engine comparison, decode and energy charts, media comparison and answer scores in the [README](../README.md) use [278 measurements](../evals/m5-air/observations.csv) from one packaged worker with [recorded hashes](../evals/m5-air/observations.json). The main matrix has 134 observations. Another 144 cover [48 external prompts](../evals/benchmarks/#diagnostic-coverage). MetalEngine, Ollama 0.40.19 and MLX-VLM 0.8.4 each received one timed request per supported case after warmup. The machine was on AC during the comparison. Engine order was fixed. These observations describe a single pass and do not estimate run-to-run variability.
 
 - **Text.** The eight code prompts use 128 output tokens. MetalEngine uses the NVFP4 head with INT8 full-attention cache. MLX-VLM uses its converted checkpoint with a BF16 head and cache. The chart uses decode rates from the engine adapters. Complete response time includes prompt processing. The 2K case ran with the shorter prompts and the other seven lengths ran with a 32K context.
 - **Media.** The image mean includes shapes1024, screen-highlight, ocr768 and earth-nasa. All three engines passed three of those four and both spoken variants, mixed-amount and spoken-jpeg. The mean includes the failed answer. Each memory figure is the highest worker lifetime physical footprint observed during these six requests. Other media inputs can produce larger peaks.
 - **Energy.** Device-wide GPU, DRAM and CPU estimates come from [IOReport](../evals/m5-air/repro/counters.py). The text denominator is 384 tokens across text-code, text-explain and review-2049. Media totals are averaged over requests, including misses. Other processes contribute to the counters.
 - **Quality.** The external panel uses local scoring. Swift compilation overlapped part of the external long-context panel. Use that panel for answer checks only. All prompts, audio, images and generated answers stay outside Git.
+
+### MLX-VLM Q8
+
+The two MLX-VLM columns in the README use the same MetalEngine measurements from the precision comparison below. The Ollama column uses the three-engine comparison above. All three ran the same 17 cases with one warmup per worker. The [51 observations](../evals/m5-air/mlx-q8.csv) use the same release binary and checkpoint hashes as the main comparison. The [schedule](../evals/m5-air/mlx-q8.json) rotates engine order by block. Each 32K review started in a fresh worker after warmup.
+
+| Workload | MetalEngine | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |
+|---|---:|---:|---:|
+| Decode at 256 tokens | 120.6 tok/s | 84.6 tok/s | 111.1 tok/s |
+| Decode at 32K | 93.9 tok/s | 51.2 tok/s | 60.6 tok/s |
+| 2K review · full reply | 1.64 s | 2.37 s | 2.10 s |
+| 32K review · first text | 15.86 s | 22.16 s | 22.72 s |
+| 32K review · full reply | 17.21 s | 24.64 s | 24.81 s |
+| Image question | 1.01 s | 1.03 s | 1.04 s |
+| Spoken question + image | 1.28 s | 1.46 s | 1.46 s |
+| 32K review · peak memory | 1.63 GB | 5.04 GB | 6.84 GB |
+| Media · peak memory | 1.89 GB | 5.45 GB | 5.71 GB |
+| Text energy per token | 168.9 mJ | 198.9 mJ | 201.7 mJ |
+
+At 32K, the quantized configuration saved 0.38 s generating the remaining 127 tokens but took 0.55 s longer to return the first token. The 0.17 s difference in total time is under 1% in a single pass.
+
+The [experimental MLX-VLM adapter](../evals/benchmarks/vlm.py) keeps BF16 input embeddings and sliding caches. It builds a separate NVFP4 output projection and uses affine 8-bit KV groups of 32 for all six global layers. MetalEngine uses symmetric INT8 global KV, FP32 sliding attention and an NVFP4 text head. Its media worker keeps the BF16 head. All three configurations passed five of six media questions and missed the same OCR question. Code reviews have a fixed output budget and no quality score.
+
+With the [benchmark environment](../evals/benchmarks/#single-observations-and-public-subsets) and a tested package, run `python3 -B evals/benchmarks/once.py "$out/full" "$out/mlx-q8" --mlx-q8` from the checkout root.
 
 ### Additional measurements
 

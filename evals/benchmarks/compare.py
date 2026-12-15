@@ -98,8 +98,12 @@ def worker(engine, group, log, context):
             send(warm)
             yield w.proc.pid, send
     else:
-        command = ([PYTHON, "-B", HERE / "vlm.py", MODEL] if engine == "MLX-VLM" else
-                   [collect.BIN / "lfm3-check", "--media-batch", "--token-times"])
+        if engine in ("MLX-VLM", "MLX-Q8"):
+            command = [PYTHON, "-B", HERE / "vlm.py", MODEL]
+            if engine == "MLX-Q8":
+                command.append("--q8")
+        else:
+            command = [collect.BIN / "lfm3-check", "--media-batch", "--token-times"]
         with collect.worker(command) as w:
             def send(t):
                 r = collect.native(w, [t])
@@ -128,7 +132,7 @@ def correct(task, text):
 ROUNDS = {"text": 8, "long": 2, "control": 1, "media": 6, "quality": 3, "video": 2}
 
 
-def workload_digest(groups):
+def workload_digest(groups, rounds=ROUNDS):
     # Ignore temporary directory names, bind comparisons to actual prompts and fixture bytes.
     records = []
     for group, tasks in groups.items():
@@ -137,7 +141,7 @@ def workload_digest(groups):
             for field in ("wave", "image", "video"):
                 if row.get(field):
                     row[field] = hashlib.sha256(Path(row[field]).read_bytes()).hexdigest()
-            records.append((group, ROUNDS[group], row))
+            records.append((group, rounds[group], row))
     return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
 
 

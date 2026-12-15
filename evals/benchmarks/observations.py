@@ -17,12 +17,12 @@ GROUPS = {
 FIELDS = "engine name input count correct firstTextMS decodeTPS wall p95MB processPeakMB cpuMJ gpuMJ dramMJ".split()
 
 
-def load(folder=AIR):
-    manifest = json.loads((folder / "observations.json").read_bytes())
-    data = folder / "observations.csv"
+def read_observations(folder, stem, engines):
+    manifest = json.loads((folder / (stem + ".json")).read_bytes())
+    data = folder / (stem + ".csv")
     if digest(data) != manifest["csvSHA256"]:
         raise ValueError("Observation data changed")
-    table = {e: {} for e in ENGINES}
+    table = {e: {} for e in engines}
     with data.open() as f:
         for row in csv.DictReader(f):
             cases = table[row["engine"]]
@@ -40,6 +40,26 @@ def load(folder=AIR):
                         or not row["decodeTPS"] > 0):
                     raise ValueError(name)
             cases[name] = row
+    return table, manifest
+
+
+def load_q8(folder=AIR):
+    rows, meta = read_observations(folder, "mlx-q8", ("MetalEngine", "MLX-VLM", "MLX-Q8"))
+    base = json.loads((folder / "observations.json").read_bytes())
+    if any(meta[k] != base[k] for k in ("worker", "model", "mlxModel", "packageSHA256")):
+        raise ValueError("Q8 comparison uses a different build or model")
+    expected = {"text-control", *(f"review-{n}" for n in EXCERPTS)}
+    expected.update(*GROUPS.values())
+    if any(set(cases) != expected for cases in rows.values()):
+        raise ValueError("Incomplete Q8 comparison")
+    for name in expected:
+        if len({cases[name]["input"] for cases in rows.values()}) != 1:
+            raise ValueError(f"Q8 prompt lengths differ for {name}")
+    return rows
+
+
+def load(folder=AIR):
+    table, _ = read_observations(folder, "observations", ENGINES)
     common = set(table["Ollama"])
     if len(common) != 90:
         raise ValueError("Missing shared cases")
@@ -95,36 +115,64 @@ def export(root, folder):
     load(folder)
 
 
-def table(rows):
-    lines = ["| Workload | MetalEngine | Ollama | MLX-VLM | vs Ollama | vs MLX-VLM |",
-             "|---|---:|---:|---:|---:|---:|"]
+def advantage_table(rows, q8):
+    lines = ["| MetalEngine advantage | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |",
+             "|---|---:|---:|---:|"]
 
     def measure(name, value, unit, digits=2):
-        metal, ollama, mlx = (value(rows[e]) for e in ENGINES)
-
-        def advantage(other):
+        def advantage(run, engine):
+            metal, other = value(run["MetalEngine"]), value(run[engine])
             if unit in ("GB", "mJ"):
                 return f"{1 - metal / other:.0%} less"
             speedup = metal / other if unit == "tok/s" else other / metal
             return f"{speedup:.2f}×"
 
-        lines.append(f"| {name} | **{metal:.{digits}f} {unit}** | {ollama:.{digits}f} {unit} | "
-                     f"{mlx:.{digits}f} {unit} | {advantage(ollama)} | {advantage(mlx)} |")
+        # Both MLX columns share the MetalEngine control from the precision comparison.
+        values = [advantage(rows, "Ollama"), advantage(q8, "MLX-VLM"), advantage(q8, "MLX-Q8")]
+        lines.append("| " + name + " | " + " | ".join(values) + " |")
 
+    workloads(measure)
+    return "\n".join(lines)
+
+
+def table(rows):
+    lines = ["| Workload | MetalEngine | Ollama | MLX-VLM BF16 |", "|---|---:|---:|---:|"]
+
+    def measure(name, value, unit, digits=2):
+        metal, ollama, mlx = (value(rows[e]) for e in ENGINES)
+        lines.append(f"| {name} | **{metal:.{digits}f} {unit}** | {ollama:.{digits}f} {unit} | "
+                     f"{mlx:.{digits}f} {unit} |")
+
+    workloads(measure, links=False)
+    return "\n".join(lines)
+
+
+def q8_table(rows):
+    lines = ["| Workload | MetalEngine | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 |", "|---|---:|---:|---:|"]
+
+    def measure(name, value, unit, digits=2):
+        values = [f"{value(rows[e]):.{digits}f} {unit}" for e in ("MetalEngine", "MLX-VLM", "MLX-Q8")]
+        lines.append("| " + name + " | " + " | ".join(values) + " |")
+
+    workloads(measure, links=False)
+    return "\n".join(lines)
+
+
+def workloads(measure, links=True):
     measure("Decode at 256 tokens", lambda r: r["review-256"]["decodeTPS"], "tok/s", 1)
     measure("Decode at 32K", lambda r: r["review-32585"]["decodeTPS"], "tok/s", 1)
     measure("2K review · full reply", lambda r: r["review-2049"]["wall"], "s")
     measure("32K review · first text", lambda r: r["review-32585"]["firstTextMS"]/1000, "s")
-    measure("[32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply",
+    review = "[32K review](docs/PERFORMANCE.md#decode-speed-by-context-length)" if links else "32K review"
+    measure(f"{review} · full reply",
             lambda r: r["review-32585"]["wall"], "s")
     for name, key in (("Image question", "image"), ("Spoken question + image", "mixed")):
-        measure(f"[{name}](#images-audio-and-memory)", lambda r: mean(r[n]["wall"] for n in GROUPS[key]), "s")
+        measure(f"[{name}](#images-audio-and-memory)" if links else name, lambda r: mean(r[n]["wall"] for n in GROUPS[key]), "s")
     measure("32K review · peak memory", lambda r: r["review-32585"]["processPeakMB"]/1000, "GB")
     measure("Media · peak memory",
             lambda r: max(r[n]["processPeakMB"] for n in GROUPS["image"]+GROUPS["mixed"])/1000, "GB")
     measure("Text energy per token", lambda r: sum(sum(r[n][k+"MJ"] for k in ("cpu","gpu","dram"))
             for n in GROUPS["text"])/sum(int(r[n]["count"]) for n in GROUPS["text"]), "mJ", 1)
-    return "\n".join(lines)
 
 
 def panel(rows):

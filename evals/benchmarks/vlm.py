@@ -14,7 +14,40 @@ from PIL import Image
 model, processor = mlx_vlm.load(sys.argv[1])
 
 
+q8 = sys.argv[2:] == ["--q8"]
+if q8:
+    import copy
+    import mlx.nn as nn
+    from mlx_vlm.models.cache import KVCache, QuantizedKVCache
+
+    class NVFP4Head(nn.Module):
+        def __init__(self, weight):
+            super().__init__()
+            self.factor = mx.max(mx.abs(weight)).astype(mx.float32) / (448 * 6)
+            self.weight, self.scales = mx.quantize(
+                weight.astype(mx.float32) / self.factor, bits=4, group_size=16, mode="nvfp4")
+            self.calls = 0
+            mx.eval(self.parameters())
+
+        def __call__(self, x):
+            self.calls += 1
+            return mx.quantized_matmul(x, self.weight, scales=self.scales, transpose=True,
+                                       bits=4, group_size=16, mode="nvfp4") * self.factor.astype(x.dtype)
+
+    lm = model.language_model
+    lm.config = copy.copy(lm.config)
+    lm.config.tie_word_embeddings = False
+    lm.lm_head = NVFP4Head(lm.model.embed_tokens.weight)
+
+
 def generate(case):
+    options = {}
+    if q8:
+        calls = lm.lm_head.calls
+        # Preserve the rotating sliding-window caches.
+        cache = [QuantizedKVCache(group_size=32, bits=8) if type(c) is KVCache else c
+                 for c in lm.make_cache()]
+        options["prompt_cache"] = cache
     start = time.perf_counter()
 
     def elapsed():
@@ -59,7 +92,7 @@ def generate(case):
     generated, times = [], []
     step = generate_step(ids, model, inputs.pop("pixel_values", None), inputs.pop("attention_mask", None),
                          max_tokens=case["limit"], temperature=0.0,
-                         logit_bias={i: -1e9 for i in (124899, 125012, 125015, 125032)}, **inputs)
+                         logit_bias={i: -1e9 for i in (124899, 125012, 125015, 125032)}, **options, **inputs)
     for token, _ in step:
         if token in (124900, 125014):
             break
@@ -68,6 +101,13 @@ def generate(case):
     step.close()
     mx.synchronize()
     end = elapsed()
+    if q8:
+        global_kv = [c for c in cache if isinstance(c, QuantizedKVCache)]
+        if (lm.lm_head.calls <= calls or lm.model.embed_tokens.weight.dtype != mx.bfloat16
+                or len(global_kv) != 6 or not all(
+                    c.bits == 8 and c.group_size == 32 and c.offset >= ids.shape[1]
+                    and c.keys[0].dtype == c.values[0].dtype == mx.uint32 for c in global_kv)):
+            raise ValueError("Expected NVFP4 output, BF16 embeddings and six populated 8-bit caches")
     return dict(text=[processor.tokenizer.decode(generated, skip_special_tokens=False)],
                 inputLengths=[ids.shape[-1]], generated=[generated], tokenTimesMS=[times],
                 firstTokenMS=[times[0] if times else None], completedMS=[end])

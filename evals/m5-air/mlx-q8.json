@@ -1,0 +1,71 @@
+{
+  "workload": "815c111772fafa35871aced955938c296ba2f0384842a6b3f10d69715083fd7e",
+  "schedule": [
+    [
+      "text",
+      [
+        "text-control",
+        "text-code",
+        "text-explain",
+        "review-256",
+        "review-512",
+        "review-1024",
+        "review-2049"
+      ],
+      [
+        "MetalEngine",
+        "MLX-VLM",
+        "MLX-Q8"
+      ]
+    ],
+    [
+      "media",
+      [
+        "shapes1024",
+        "screen-highlight",
+        "ocr768",
+        "earth-nasa",
+        "mixed-amount",
+        "spoken-jpeg"
+      ],
+      [
+        "MLX-Q8",
+        "MetalEngine",
+        "MLX-VLM"
+      ]
+    ],
+    [
+      "long",
+      [
+        "review-4096",
+        "review-8192",
+        "review-16384"
+      ],
+      [
+        "MLX-VLM",
+        "MLX-Q8",
+        "MetalEngine"
+      ]
+    ],
+    [
+      "long",
+      [
+        "review-32585"
+      ],
+      [
+        "MetalEngine",
+        "MLX-Q8",
+        "MLX-VLM"
+      ]
+    ]
+  ],
+  "worker": "2699569533e86f435709802a8c0c922bf4f7de84b6b98ffd895063d56c82f4bd",
+  "model": "ad6befc33bd02140bc375d5fc31689aea2feb7c1fd0589e2ae4e57a8e216c118",
+  "mlxModel": "e459833dac73a6ad1ee4077b5307579d6aac632d08faa538e4a49144f4ef2f82",
+  "packageSHA256": "ed537e93681f030d1ef7524bbcfdf5e2aa263662f0773d647c8d1a76ac9c3654",
+  "prototype": "9f490bd53d3b0e3cb7092111b5fb53f61e711056e2d186c6d237698ac11d0664",
+  "original": "79c2a9168320e4f521c901dd6002e22be6e886372fdb93add89bdede9279dda0",
+  "git": "6d0dc72cad44770615dde47892cb7e92de8b5032",
+  "rowsSHA256": "5be040d4c5c8b2228bdfce59c405c901235f1bef0f19faeff0c7504873ea0e99",
+  "csvSHA256": "cfc383201d0d304fe362c2afbd9331741b9d9112375832e8da15ea7ab47765b2"
+}
