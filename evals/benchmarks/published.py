@@ -19,14 +19,28 @@ def check_claims(readme):
         if not all(rows["MetalEngine"][key]["decodeTPS"] > rows[e][key]["decodeTPS"]
                    for e in ("Ollama", "MLX-VLM")):
             raise ValueError(f"Check decode headline at {n}")
-    if "led all eight decode tests" not in readme:
+        # Each comparison must beat both other engines at the same prompt length.
+        if "32-0" in readme or "32–0" in readme:
+            for field in ("firstTextMS", "wall", "processPeakMB"):
+                if not all(rows["MetalEngine"][key][field] < rows[e][key][field]
+                           for e in ("Ollama", "MLX-VLM")):
+                    raise ValueError(f"Check {field} headline at {n}")
+    if len(EXCERPTS) != 8 or "all eight decode tests" not in readme:
         raise ValueError("Missing context sweep claim")
+    lead = readme.split("## Results on the M5 Air", 1)[1].split("| Workload |", 1)[0]
     peak = {e: max(cases[n]["processPeakMB"] for n in GROUPS["image"] + GROUPS["mixed"])
             for e, cases in rows.items()}
+    review = rows["MetalEngine"]["review-32585"]
     for e in ("Ollama", "MLX-VLM"):
-        if f"{1-peak['MetalEngine']/peak[e]:.0%} less" not in readme:
+        other = rows[e]["review-32585"]
+        if f"{other['wall'] - review['wall']:.2f} s sooner than {e}" not in lead:
+            raise ValueError(f"32K completion advantage over {e}")
+        if f"{1-peak['MetalEngine']/peak[e]:.0%} less" not in lead:
             raise ValueError(f"Peak memory claim for {e}")
-    if f"32K code review in {rows['MetalEngine']['review-32585']['wall']:.2f} s" not in readme:
+    first = rows["MLX-VLM"]["review-32585"]["firstTextMS"] - review["firstTextMS"]
+    if f"{first / 1000:.2f} s sooner than MLX-VLM" not in lead:
+        raise ValueError("32K first text advantage")
+    if f"32K code review in {review['wall']:.2f} s" not in lead:
         raise ValueError("32K completion time")
 
 

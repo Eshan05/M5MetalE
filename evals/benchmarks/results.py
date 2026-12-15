@@ -1,7 +1,6 @@
 """Validate the measurements before publishing any timing deltas."""
 from collections import Counter, defaultdict
 import csv
-import gzip
 import json
 import math
 import subprocess
@@ -123,12 +122,9 @@ def context_metrics(path):
             for engine, series in read_curve(path).items() for length, rate in series.items()}
 
 
-def published(*, historical=False):
+def published():
     result = release_metrics(json.loads(RELEASE.read_bytes()))
     result.update(context_metrics(AIR / "context.csv"))
-    if historical:
-        result.update(kernel_metrics())
-        result.update(prefill_metrics())
     # The public API and original generator have different timing boundaries.
     score = subprocess.check_output([sys.executable, "-B", AIR / "mlx-vlm-32k/score.py"])
     result.update(stream_metrics(json.loads(score)))
@@ -210,25 +206,8 @@ def compare_requests(rows, expected, tasks, full):
     return metrics, checks
 
 
-def prefill_metrics(out=None):
-    result = {}
-    for variant, archive in (("ungrouped", "attention/long-prefill"), ("unbanded", "attention/banded-prefill"),
-                             ("unfused", "ffn/swiglu-prefill")):
-        path = (out / "experiments/prefill" / ("pair-" + variant) / "paired.csv"
-                if out else AIR / (archive + ".csv"))
-        with path.open() as f:
-            rows = list(csv.DictReader(f))
-        expected = {(str(i), arm, name) for i in (1,2) for arm in ("ref","after")
-                    for name in ("code-review","incident-handoff","fiction-analysis")}
-        require(len(rows) == 12 and {(r["round"],r["arm"],r["name"]) for r in rows} == expected, variant)
-        for arm in ("ref", "after"):
-            for field in ("prefill_s","first_id_s","decode_tps","peak_mb"):
-                result[f"prefill.{variant}.{arm}.{field}"] = median(float(r[field]) for r in rows if r["arm"] == arm)
-    return result
-
-
 def additional_metrics(out):
-    result = prefill_metrics(out)
+    result = {}
     for test, rounds in (("short",4),("bf16",2),("cow",2),("miss",1),("hit",1)):
         with (out / f"prefix-{test}.csv").open() as stream:
             samples = list(csv.DictReader(stream))
@@ -285,6 +264,29 @@ def delta(now, reference):
     return f"{reference:,.3f} ({100*(now/reference-1):+.1f}%)"
 
 
+# Preserve the existing snapshot keys for the shipped visual cache.
+CACHE_PREFIX = "probe.second-pass/features.features."
+
+
+def cache_metrics(path):
+    # features/score.py checks trial identities, warmups and cache state before export.
+    series = defaultdict(list)
+    with path.open() as stream:
+        for row in csv.DictReader(stream):
+            if int(row["round"]) < 0:
+                continue
+            for field in ("prepare_ms", "first_ms", "done_ms", "wall_ms", "p95_mb", "peak_mb"):
+                series[f"{CACHE_PREFIX}{row['case']}.{row['arm']}.{field}"].append(float(row[field]))
+    require(len(series) == 8 * 3 * 6 and all(len(x) == 6 for x in series.values()), "visual cache trials")
+    return {key: median(values) for key, values in series.items()}
+
+
+def retired_metric(key):
+    if key.startswith("probe."):
+        return not key.startswith(CACHE_PREFIX)
+    return key.startswith(("prefill.ungrouped.", "prefill.unbanded.", "prefill.unfused."))
+
+
 def regressions(current, previous):
     require(previous["schema"] == current["schema"] and previous["status"] == "passed", "previous snapshot")
     if current["run"].get("publicWorkload") != previous["run"].get("publicWorkload"):
@@ -294,7 +296,8 @@ def regressions(current, previous):
     if "metrics" in current:
         # First-token and decode rates can be undefined for legitimate abstentions or one-token replies.
         missing = {k for k in previous["metrics"].keys() - current["metrics"].keys()
-                   if not k.endswith((".firstTextMS", ".decodeTPS", ".tok_s"))}
+                   if not retired_metric(k)
+                   and not k.endswith((".firstTextMS", ".decodeTPS", ".tok_s"))}
         require(not missing, f"prior metrics missing {sorted(missing)}")
     return [key for key, passed in previous["checks"].items() if passed and not current["checks"].get(key)]
 
@@ -354,6 +357,24 @@ def single_pass_reference():
     return result
 
 
+def public_breakdown(checks, names):
+    engines = ("MetalEngine", "Ollama", "MLX-VLM")
+    expected = {f"{engine}.{name}" for engine in engines for name in names}
+    require(set(checks) == expected and len(expected) == len(engines) * len(names)
+            and all(type(v) is bool for v in checks.values()), "public case coverage")
+    passed = [{n for n in names if checks[f"{e}.{n}"]} for e in engines]
+    def cases(items):
+        return ", ".join(sorted(items)) or "None"
+    text = ["", "### Public development subsets", "",
+            "Per-case scores across " + str(len(names)) + " questions. " +
+            " · ".join(f"{e} {len(p)}/{len(names)}" for e, p in zip(engines, passed)),
+            "", "| Comparator | MetalEngine passed, comparator missed | Comparator passed, MetalEngine missed |",
+            "|---|---|---|"]
+    for engine, other in zip(engines[1:], passed[1:]):
+        text.append(f"| {engine} | {cases(passed[0] - other)} | {cases(other - passed[0])} |")
+    return text + ["", "**Missed by all three** " + cases(set(names).difference(*passed))]
+
+
 def report(out, info, groups, previous):
     from compare import schedule
     full = info["mode"] == "full"
@@ -366,12 +387,15 @@ def report(out, info, groups, previous):
     require(set(video) == {"spoken", "spokenMuted", "typed"} and
             all(isinstance(v, bool) for v in video.values()), "end-color controls")
     checks.update({f"video.endColor.{k}": v for k, v in video.items()})
+    breakdown = []
     failures = []
     if full:
         panel = json.loads((out / "public/once.json").read_bytes())
         require(panel["run"]["worker"] == info["artifacts"]["release"]["lfm3-check"] and
                 panel["run"]["workload"] == info["publicWorkload"] and
                 panel["requests"] == len(panel["checks"]) == 144, "external comparisons")
+        names = json.loads((out / "plan.json").read_bytes())["external"]["cases"]
+        breakdown = public_breakdown(panel["checks"], names)
         checks.update({"public." + k: v for k, v in panel["checks"].items()})
         metrics.update({"public." + k: v for k, v in panel["metrics"].items()})
         release = json.loads((out / "release.json").read_bytes())
@@ -389,9 +413,9 @@ def report(out, info, groups, previous):
             if trial["tok_s"] is not None:
                 metrics["metal.long." + name + ".tok_s"] = trial["tok_s"]
         http_admission(lines(out / "http-admission.jsonl"), metrics)
+        metrics.update(cache_metrics(out / "features.csv"))
         extras(out, metrics, checks)
         metrics.update(context_metrics(out / "context/context.csv"))
-        metrics.update(kernel_metrics(out))
         metrics.update(additional_metrics(out))
         for r in lines(AIR.parent / "long-context/results/scored.jsonl"):
             if r["engine"] == "ollama" and r["passFacts"] and not checks["Ollama.long." + r["case"]]:
@@ -405,7 +429,7 @@ def report(out, info, groups, previous):
     current = dict(schema=1, run=info, requests=len(rows) + (144 if full else 0), metrics=metrics, checks=checks)
     old = json.loads(previous.read_bytes()) if previous else None
     if full:
-        require(published(historical=True).keys() <= metrics.keys(), "published metrics missing")
+        require(published().keys() <= metrics.keys(), "published metrics missing")
     if old:
         current["conditionsChanged"] = [k for k in ("powerSource", "lowPowerMode")
                                         if old["run"].get(k) != info.get(k)]
@@ -416,7 +440,7 @@ def report(out, info, groups, previous):
                                      if old["run"].get(k) != info.get(k)]
     current.update(status="failed" if failures else "passed", regressions=sorted(set(failures)))
     (out / "snapshot.json").write_text(json.dumps(current, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    reference = published(historical=info["mode"] == "full")
+    reference = published()
     observed = single_pass_reference()
     header = [f"## M5 {info['mode']} · {current['status']}", "",
               f"Revision `{info['commit'][:12]}` · source `{info['source'][:12]}` · {info['started']}",
@@ -432,6 +456,7 @@ def report(out, info, groups, previous):
               ("Compared with the published measurements." if full else "Smoke only. No full performance claims refreshed.") if not old else
               f"Prior snapshot from {old['run']['started']} at `{old['run']['commit'][:12]}`.",
               "", "### Correctness regressions", ", ".join(current["regressions"]) or "None detected.",
+              *breakdown,
               "", "### Unmet checks", ", ".join(sorted(k for k,v in checks.items() if not v)) or "None.",
               "", "### Measurements", "", "| Metric | This run | Prior (change) | Repeated (change) | Single pass (change) |",
               "|---|---:|---:|---:|---:|"]
@@ -441,75 +466,3 @@ def report(out, info, groups, previous):
     print(header[0])
     if failures:
         raise ValueError("Correctness regression. See summary.md")
-
-
-def kernel_metrics(root=None):
-    """Compare medians within an arm and shape. Discard declared warmups."""
-    series = defaultdict(list)
-    for directory, file, dims, values in (
-        ("experiments", "admission", "chunk", "stall_ms new_first_ms"),
-        ("experiments", "batch", "width threads down_rows", "gpu_ms"),
-        ("experiments", "direct", "queries context arm", "gpu_ms"),
-        ("experiments", "reuse", "file candidate", "first_ms"),
-        ("experiments", "overlap", "file candidate", "first_ms"),
-        ("experiments", "long", "file candidate", "first_ms"),
-        ("experiments", "spec", "name mode", "elapsed_s p95_gap_ms"),
-        ("experiments", "chain", "name mode", "elapsed_s p95_gap_ms"),
-        ("second-pass/blocked", "first", "positions variant", "us"),
-        ("second-pass/blocked", "second", "positions variant", "us"),
-        ("second-pass", "lanes-a", "positions variant", "us"),
-        ("second-pass", "lanes-b", "positions variant", "us"),
-        ("second-pass", "gather", "mode", "gpu_ms"),
-        ("second-pass/head", "head", "arm", "gpu_us"),
-        ("second-pass/tail", "tail", "tokens arm", "wall_ms gpu_ms"),
-        ("second-pass/submit", "submit", "tokens arm", "encode_us submit_us gpu_us gap_us wall_us p95_ms"),
-        ("second-pass/resident", "resident", "tokens arm", "encode_us submit_us gpu_us gap_us wall_us p95_ms"),
-        ("second-pass/resident", "boundaries", "tokens test accepted arm", "return_ms"),
-        ("second-pass/features", "features", "case arm", "prepare_ms first_ms done_ms wall_ms p95_mb peak_mb"),
-        ("second-pass/audio", "times", "input chunk", "stream_ms"),
-        ("tile-search", "final", "tokens", "after_gpu_ms"),
-    ):
-        if root:
-            prefix = {"experiments":"m5-six", "second-pass":"metal-yellow", "second-pass/blocked":"metal-blocks",
-                      "second-pass/head":"metale-head", "second-pass/tail":"metale-tail",
-                      "second-pass/submit":"metale-submit", "second-pass/resident":"metale-resident",
-                      "second-pass/features":"metale-feature",
-                      "second-pass/audio":"metal-green-replay", "tile-search":"m5-tile-search"}[directory]
-            if file == "gather":
-                prefix = "metal-green-replay"
-            name, = (root / "experiments").glob(f"{prefix}.*/**/{file}.csv")
-        else:
-            name = AIR / directory / (file + ".csv")
-        with name.open() as stream:
-            entries = list(csv.DictReader(stream))
-        require(entries, file)
-        for r in entries:
-            if file != "boundaries" and int(r["round"]) < (1 if file in ("reuse", "overlap", "long") else 0):
-                continue
-            shape = ".".join(r[d] for d in dims.split())
-            for value in values.split():
-                series[f"probe.{directory}.{file}.{shape}.{value}"].append(float(r[value]))
-    if root:
-        soak, = (root / "experiments").glob("metale-resident.*/soak.csv.gz")
-    else:
-        soak = AIR / "second-pass/resident/soak.csv.gz"
-    metrics = {k:median(v) for k,v in series.items()}
-    with gzip.open(soak, "rt") as stream:
-        timed = [r for r in csv.DictReader(stream) if int(r["pair"]) >= 0]
-    # Keep the end of the run visible when a warm speedup disappears under load.
-    def p95(values):
-        return sorted(values)[math.ceil(.95*len(values))-1]
-
-    for arm in ("0", "2"):
-        for period, start in (("all", 0), ("final5m", 600)):
-            rows = [r for r in timed if r["arm"] == arm and float(r["start"]) >= start]
-            key = f"probe.second-pass/resident.soak.{arm}.{period}"
-            require(rows, key)
-            tokens = len(rows)*128
-            metrics[key+".tok_s"] = tokens/sum(float(r["wall"]) for r in rows)
-            metrics[key+".p95_gap_ms"] = p95([int(v) for r in rows for v in r["gaps"].split()])/1000
-            metrics[key+".p95_mb"] = p95([float(r["mb"]) for r in rows])
-            metrics[key+".gpu_mj_per_token"] = sum(float(r["gpu"]) for r in rows)/tokens
-            metrics[key+".component_mj_per_token"] = sum(
-                float(r[k]) for r in rows for k in ("gpu", "dram", "ecpu", "pcpu"))/tokens
-    return metrics

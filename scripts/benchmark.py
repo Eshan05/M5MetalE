@@ -65,10 +65,6 @@ def main():
         details = dict(commit=git("rev-parse", "HEAD").decode().strip(),
                        dirty=bool(git("status", "--porcelain")), source=snapshot(dest),
                        started=datetime.datetime.now(datetime.timezone.utc).isoformat(), chip=chip)
-        if args.suite != "smoke":
-            sys.path.insert(0, str(ROOT / "evals/benchmarks"))
-            from history_data import restore
-            details["historicalInputs"] = restore(dest)
         (out / "revision.json").write_text(json.dumps(details, indent=2))
         print(f"Results in {out}", flush=True)
         args = [sys.executable, "-B", "evals/benchmarks/suite.py", args.suite, out]

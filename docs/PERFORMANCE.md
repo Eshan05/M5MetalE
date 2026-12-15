@@ -74,7 +74,7 @@ Explain the control flow, enumerate at least eight edge cases and give detailed 
 
 ## Streaming text over localhost
 
-The [serial server comparison](../evals/m5-air/README.md#same-client-over-http) timed four prompts in both orders. Each engine delivered 1,024 tokens across eight requests. Dividing by the total wall time, including prompt processing and HTTP delivery, gives **111.6 tok/s for MetalEngine and 84.1 for Ollama**. All eight replies differed in wording and reached the output cap. [Continuous batching](../evals/m5-air/second-pass/http/) uses a separate four-client test.
+The [serial server comparison](../evals/m5-air/README.md#same-client-over-http) timed four prompts in both orders. Each engine delivered 1,024 tokens across eight requests. Dividing by the total wall time, including prompt processing and HTTP delivery, gives **111.6 tok/s for MetalEngine and 84.1 for Ollama**. All eight replies differed in wording and reached the output cap. [Continuous batching](../evals/m5-air/http/) uses a separate four-client test.
 
 ## Text generation
 

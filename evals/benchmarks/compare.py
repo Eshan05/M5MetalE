@@ -171,7 +171,7 @@ def compare(groups, full, out):
 
 
 def mlx_controls(out):
-    """Additional MLX comparators for the historical burst and speech clients."""
+    """Additional MLX comparators for the release burst and speech clients."""
     with (out / "mlx.jsonl").open("x") as log, collect.worker([PYTHON, "-B", HERE / "vlm.py", MODEL]) as proc:
         def request(body):
             proc.stdin.write(json.dumps(body).encode() + b"\n")

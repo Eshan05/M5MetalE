@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from context_curve import read_curve
-from results import AIR, http_queue, http_admission, lines, RELEASE, compare_requests, published, regressions, release_failures
+from results import public_breakdown, AIR, http_queue, http_admission, lines, RELEASE, compare_requests, published, regressions, release_failures
 
 
 class Gates(unittest.TestCase):
@@ -51,7 +51,7 @@ class Gates(unittest.TestCase):
                 artifacts.verify(root, expected)
 
     def test_http_coverage_and_parity(self):
-        path = AIR / "second-pass/http"
+        path = AIR / "http"
         queue = lines(path / "pressure.jsonl")
         admissions = lines(path / "admission.jsonl")
         metrics, checks = {}, {}
@@ -118,8 +118,11 @@ class Gates(unittest.TestCase):
         from published import ROOT, check_claims
         readme = (ROOT / "README.md").read_text()
         check_claims(readme)
-        for old in ("led all eight", "15.23 s", "60% less", "64% less", "97.5 tok/s",
-                    "1.06 s", "1.32 s", "1.89 GB", "163.3 mJ", "15/16", "7/11"):
+        for old in ("all eight decode tests", "32K code review in 15.23 s", "60% less", "64% less",
+                    "1.96 s sooner", "2.80 s sooner", "20.43 s sooner", "| 2.34× | 1.18× |",
+                    "| Decode at 32K | **97.5 tok/s", "| **1.06 s", "| **1.32 s", "| **1.89 GB",
+                    "| **163.3 mJ", "15/16", "7/11"):
+            self.assertIn(old, readme)
             with self.subTest(old=old), self.assertRaises(ValueError):
                 check_claims(readme.replace(old, "999", 1))
 
@@ -154,24 +157,25 @@ class Gates(unittest.TestCase):
         self.assertEqual(sum(k.startswith("public.") and k.endswith(".wall") for k in ref), 144)
         self.assertNotIn("Ollama.video-0.wall", ref)
 
-    def test_measurement_archive(self):
-        import history_data
-        from unittest.mock import patch
-        from zipfile import ZipFile
-        import hashlib
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            data, index = root / "input.zip", root / "index.json"
-            with ZipFile(data,"w") as z:
-                z.writestr("evals/file.csv", b"data")
-            with patch.object(history_data,"STORE",data), patch.object(history_data,"INDEX",index):
-                for payload in (b"wrong", b"data"):
-                    index.write_text(json.dumps(dict(sha256={"evals/file.csv":hashlib.sha256(payload).hexdigest()},
-                                                     retired=[])))
-                    if payload == b"wrong":
-                        with self.assertRaises(ValueError):
-                            history_data.restore(root)
-                    else:
-                        self.assertEqual(history_data.restore(root), 1)
-                        with self.assertRaises(FileExistsError):
-                            history_data.restore(root)
+    def test_public_ties_preserve_swapped_answers(self):
+        names = ["first", "second", "neither"]
+        checks = {e + "." + n: n == answer for e, answer in
+                  (("MetalEngine", "first"), ("Ollama", "second"), ("MLX-VLM", "first")) for n in names}
+        summary = public_breakdown(checks, names)
+        self.assertIn("| Ollama | first | second |", summary)
+        self.assertIn("**Missed by all three** neither", summary)
+        checks["Ollama.unknown"] = checks.pop("Ollama.neither")
+        with self.assertRaisesRegex(ValueError, "public case coverage"):
+            public_breakdown(checks, names)
+
+    def test_baseline_retains_live_metrics_after_retiring_prototypes(self):
+        run = dict(mode="full", chip="M5", model="a", mlxModel="b", workload="c")
+        previous = dict(run=run, schema=1, status="passed", checks={"ocr": True},
+                        metrics={"probe.tile-search.final": 1, "prefill.unfused.ref.time": 2, "live.finishMS": 3})
+        now = dict(run=run, schema=1, checks={"ocr": False}, metrics={"live.finishMS": 4})
+        self.assertEqual(regressions(now, previous), ["ocr"])
+        with self.assertRaisesRegex(ValueError, "live.finishMS"):
+            regressions(dict(now, metrics={}), previous)
+        previous["metrics"]["probe.second-pass/features.features.movie.repeat.first_ms"] = 100
+        with self.assertRaisesRegex(ValueError, "movie.repeat"):
+            regressions(now, previous)

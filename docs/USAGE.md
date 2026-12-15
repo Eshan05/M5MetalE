@@ -62,7 +62,7 @@ queues. When one fills, the server ends that stream. Treat a missing
 `GET /v1/status` reports queue depth, capacity, media preparation, prompt
 processing, decoding, completed requests and cancellations. It contains no
 prompt or client identifiers. A full queue or a busy native worker returns
-HTTP 429. [Measurements and checks](../evals/m5-air/second-pass/http/).
+HTTP 429. [Measurements and checks](../evals/m5-air/http/).
 
 ### Native HTTP requests
 
@@ -207,7 +207,7 @@ trusted worker. They provide no authentication.
 
 Only matching images or decoded frame features are reused. The worker reads
 timestamps, audio and questions afresh and starts each answer with fresh
-decoder state. [Replay and memory measurements](../evals/m5-air/second-pass/features/).
+decoder state. [Replay and memory measurements](../evals/m5-air/features/).
 
 ### Video with sound
 
@@ -292,7 +292,7 @@ func transcribe(_ packets: [[Float]], rate: Int, onDraft: (String) -> Void) thro
 }
 ```
 
-The encoder preserves overlapping STFT samples, convolution history, sliding attention and absolute positions. Before 64 encoder tokens, previews use disposable CPU state. At 64 tokens the encoder can use the same TensorOps path as a complete clip. If a Metal operation fails, the encoder rebuilds its history from the retained downsampled rows on CPU. The [encoder measurements](../evals/m5-air/second-pass/#streaming-audio-encoding) exclude draft decoding.
+The encoder preserves overlapping STFT samples, convolution history, sliding attention and absolute positions. Before 64 encoder tokens, previews use disposable CPU state. At 64 tokens the encoder can use the same TensorOps path as a complete clip. If a Metal operation fails, the encoder rebuilds its history from the retained downsampled rows on CPU. The [encoder measurements](https://github.com/Eshan05/M5MetalE/blob/eb0c53edf0f61e1a2d8d8483ee9f6098ce8ba600/evals/m5-air/second-pass/README.md#streaming-audio-encoding) exclude draft decoding.
 
 ## Speech generation
 

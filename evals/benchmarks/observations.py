@@ -96,22 +96,35 @@ def export(root, folder):
 
 
 def table(rows):
-    header = ["| Workload | MetalEngine | Ollama | MLX-VLM |", "|---|---:|---:|---:|"]
+    lines = ["| Workload | MetalEngine | Ollama | MLX-VLM | vs Ollama | vs MLX-VLM |",
+             "|---|---:|---:|---:|---:|---:|"]
+
     def measure(name, value, unit, digits=2):
-        values = [f"{value(rows[e]):.{digits}f} {unit}" for e in ENGINES]
-        header.append(f"| {name} | **{values[0]}** | {values[1]} | {values[2]} |")
+        metal, ollama, mlx = (value(rows[e]) for e in ENGINES)
+
+        def advantage(other):
+            if unit in ("GB", "mJ"):
+                return f"{1 - metal / other:.0%} less"
+            speedup = metal / other if unit == "tok/s" else other / metal
+            return f"{speedup:.2f}×"
+
+        lines.append(f"| {name} | **{metal:.{digits}f} {unit}** | {ollama:.{digits}f} {unit} | "
+                     f"{mlx:.{digits}f} {unit} | {advantage(ollama)} | {advantage(mlx)} |")
 
     measure("Decode at 256 tokens", lambda r: r["review-256"]["decodeTPS"], "tok/s", 1)
     measure("Decode at 32K", lambda r: r["review-32585"]["decodeTPS"], "tok/s", 1)
-    measure("32K review → first text", lambda r: r["review-32585"]["firstTextMS"]/1000, "s")
-    measure("32K review → complete response", lambda r: r["review-32585"]["wall"], "s")
-    for name, key in (("Image", "image"), ("Spoken question + image", "mixed")):
-        measure(name + " → complete answer", lambda r: mean(r[n]["wall"] for n in GROUPS[key]), "s")
-    measure("Peak worker memory across six media requests",
+    measure("2K review · full reply", lambda r: r["review-2049"]["wall"], "s")
+    measure("32K review · first text", lambda r: r["review-32585"]["firstTextMS"]/1000, "s")
+    measure("[32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply",
+            lambda r: r["review-32585"]["wall"], "s")
+    for name, key in (("Image question", "image"), ("Spoken question + image", "mixed")):
+        measure(f"[{name}](#images-audio-and-memory)", lambda r: mean(r[n]["wall"] for n in GROUPS[key]), "s")
+    measure("32K review · peak memory", lambda r: r["review-32585"]["processPeakMB"]/1000, "GB")
+    measure("Media · peak memory",
             lambda r: max(r[n]["processPeakMB"] for n in GROUPS["image"]+GROUPS["mixed"])/1000, "GB")
-    measure("Text energy per output token", lambda r: sum(sum(r[n][k+"MJ"] for k in ("cpu","gpu","dram"))
+    measure("Text energy per token", lambda r: sum(sum(r[n][k+"MJ"] for k in ("cpu","gpu","dram"))
             for n in GROUPS["text"])/sum(int(r[n]["count"]) for n in GROUPS["text"]), "mJ", 1)
-    return "\n".join(header)
+    return "\n".join(lines)
 
 
 def panel(rows):

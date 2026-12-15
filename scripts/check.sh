@@ -38,7 +38,7 @@ fi
 tmp=$(mktemp -d "$PWD/.build/check.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 swiftc -swift-version 6 -O Sources/Runtime/VisualCache.swift \
-    evals/m5-air/second-pass/features/CacheChecks.swift -o "$tmp/visual-cache"
+    evals/m5-air/features/CacheChecks.swift -o "$tmp/visual-cache"
 "$tmp/visual-cache"
 for source in evals/long-context/verify_documents.swift evals/multimodal/verify.swift; do
     swiftc -swift-version 6 -D OFFLINE -I "$modules" "$source" "${objects[@]}" \
@@ -83,7 +83,7 @@ if [[ ${1:-} == --m5 ]]; then
     }
     "$bin/metal-engine"
     "$cli/metal" bench --runs 2 --max-tokens 16
-    python3 -B evals/m5-air/second-pass/http/verify.py "$cli/metal" | tee .build/http-queue.jsonl
+    python3 -B evals/m5-air/http/verify.py "$cli/metal" | tee .build/http-queue.jsonl
     python3 evals/opencode/verify.py CLI
     python3 evals/multimodal/listen.py
     swift evals/multimodal/video.swift "$tmp/video"

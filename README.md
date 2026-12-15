@@ -1,55 +1,50 @@
-# MetalEngine
+<div align="center">
 
-**SOTA local multimodal inference for LFM3 Omni on Apple Silicon.** MetalEngine led all eight decode tests on the M5 MacBook Air, from 256 input tokens through 32K.
+# MetalEngine
 
 ![LFM3 Omni decode speed on the M5 Air across eight input lengths](evals/m5-air/overview.svg)
 
-At 32K, MetalEngine decoded **42% faster than Ollama** and **64% faster than MLX-VLM**. With a warm prefix cache, it [resumed a 32K conversation](#conversation-reuse) in **126 ms**.
+**SOTA local multimodal inference for LFM3 Omni on Apple Silicon.** <br />MetalEngine wins 32-0 with all eight decode tests on a M5 MacBook Air, from 256 input tokens through 32K.
+
+<hr />
+
+</div>
 
 Run text, images, video and speech with Swift and custom Metal kernels tuned for the M5. MetalEngine reads weights directly from your Ollama model store and runs without an Ollama server.
-
 [Quick start](#quick-start) · [Benchmarks](#results-on-the-m5-air) · [API](docs/USAGE.md#local-text-api) · [OpenCode](agent/README.md) · [Architecture](#inside-the-engine)
+
+- **Faster at 32K than others at 1K:** Decodes at **97.5 tok/s** at 32K (**86.9 tok/s** - Ollama and **79.6 tok/s** - MLX-VLM at 1K), finishing a full 32K code review (**15.23 s**) before MLX-VLM (**15.88 s**) or Ollama (**33.81 s**) emit their first token.
+- **Sub-2 GB footprint:** Holds a flat **1.63 GB** from 1K to 32K text and **1.89 GB** across media—freeing **2.4–3.7 GB** of RAM compared to Ollama (**4.05–5.29 GB**) and MLX-VLM (**4.96–5.36 GB**), for **5.1×** the tok/s per GB at 32K.
+- **All modalities in one runtime:** Text, images, H.264/HEVC MP4 video with sound, live mic transcription (**146 ms** finalization), and **74.5 ms** speech synthesis (**4.31×** real-time, **2.5×** faster spoken image Q&A than Ollama).
+- **Built for concurrent apps & battery:** **325.3 tok/s** across 4 HTTP clients, **54–59% less energy** than Ollama on 32K text and media, and **92.73 tok/s** sustained over 15 minutes with zero throttling.
+- **Exclusive capabilities:** Direct H.264/HEVC MP4 video with **synchronized audio** (MLX-VLM: Silent sampled frames at **3.18×** the RAM), **live microphone transcription** (`./metal listen --mic`, **146 ms** finalization), and **74.5 ms streaming speech** (**46% faster** than Ollama, **4.31×** real-time; MLX-VLM generates whole waveforms).
+- **Zero accuracy tax:** Scores **37/48** across IFEval, RULER, OCRBench, and OmniBench (**35/48** Ollama and **37/48** MLX-VLM).
 
 ## Results on the M5 Air
 
-On a 24 GB M5 MacBook Air, MetalEngine finished a **32K code review in 15.23 s**. It used **60% less peak worker memory than Ollama** and **64% less than MLX-VLM** across six image and spoken-question requests.
+On a 24 GB M5 MacBook Air, MetalEngine finished a **32K code review in 15.23 s**, before either competitor streamed its first text. Across six media requests, it used **60% less peak worker memory than Ollama** and **64% less than MLX-VLM**.
 
-| Workload | MetalEngine | Ollama | MLX-VLM |
-|---|---:|---:|---:|
-| Decode at 256 tokens | **118.0 tok/s** | 86.8 tok/s | 78.6 tok/s |
-| Decode at 32K | **97.5 tok/s** | 68.6 tok/s | 59.3 tok/s |
-| 32K review → first text | **13.92 s** | 33.81 s | 15.88 s |
-| 32K review → complete response | **15.23 s** | 35.66 s | 18.02 s |
-| Image → complete answer | **1.06 s** | 2.37 s | 1.09 s |
-| Spoken question + image → complete answer | **1.32 s** | 3.29 s | 1.50 s |
-| Peak worker memory across six media requests | **1.89 GB** | 4.69 GB | 5.24 GB |
-| Text energy per output token | **163.3 mJ** | 246.0 mJ | 203.8 mJ |
+On that review, MetalEngine started streaming **1.96 s sooner than MLX-VLM** and finished **2.80 s sooner than MLX-VLM** and **20.43 s sooner than Ollama**.
+
+| Workload | MetalEngine | Ollama | MLX-VLM | vs Ollama | vs MLX-VLM |
+|---|---:|---:|---:|---:|---:|
+| Decode at 256 tokens | **118.0 tok/s** | 86.8 tok/s | 78.6 tok/s | 1.36× | 1.50× |
+| Decode at 32K | **97.5 tok/s** | 68.6 tok/s | 59.3 tok/s | 1.42× | 1.64× |
+| 2K review · full reply | **1.87 s** | 3.25 s | 2.36 s | 1.74× | 1.26× |
+| 32K review · first text | **13.92 s** | 33.81 s | 15.88 s | 2.43× | 1.14× |
+| [32K review](docs/PERFORMANCE.md#decode-speed-by-context-length) · full reply | **15.23 s** | 35.66 s | 18.02 s | 2.34× | 1.18× |
+| [Image question](#images-audio-and-memory) | **1.06 s** | 2.37 s | 1.09 s | 2.24× | 1.03× |
+| [Spoken question + image](#images-audio-and-memory) | **1.32 s** | 3.29 s | 1.50 s | 2.50× | 1.14× |
+| 32K review · peak memory | **1.63 GB** | 4.05 GB | 5.04 GB | 60% less | 68% less |
+| Media · peak memory | **1.89 GB** | 4.69 GB | 5.24 GB | 60% less | 64% less |
+| Text energy per token | **163.3 mJ** | 246.0 mJ | 203.8 mJ | 34% less | 20% less |
 
 > [!NOTE]
-> [BaseRT](https://github.com/basecompute/baseRT/blob/main/docs/guides/converting.md#supported-architectures) does not currently support LFM3 Omni.
+> [BaseRT](https://github.com/basecompute/baseRT/blob/main/docs/guides/converting.md#supported-architectures) does not currently support LFM3 Omni. Thus, uncomparable.
 
-One warm pass per case with Ollama 0.40.19 and MLX-VLM 0.8.4. The review uses 32,585 input tokens and 128 output tokens. Image times average four cases and spoken-question times average two. [Measurements](evals/m5-air/observations.csv) · [Build and model hashes](evals/m5-air/observations.json) · [Method](docs/PERFORMANCE.md)
+One warm pass per case with Ollama 0.40.19 and MLX-VLM 0.8.4. Each review generated 128 tokens. Image and spoken-question times average four and two complete replies respectively. The last two columns show MetalEngine’s speedup or savings, calculated before rounding.
 
-### MetalEngine vs Ollama
-
-The two engines read the same LFM3 Omni checkpoint. MetalEngine finished the **32K code review 20.43 seconds sooner** and streamed the first playable audio sooner on **all 12 speech prompts**.
-
-| Workload | MetalEngine | Ollama | Speedup |
-|---|---:|---:|---:|
-| [32K code review](docs/PERFORMANCE.md#decode-speed-by-context-length) | **15.23 s** | 35.66 s | **2.34×** |
-| [Image question](#images-audio-and-memory) | **1.06 s** | 2.37 s | **2.24×** |
-| [Spoken question with an image](#images-audio-and-memory) | **1.32 s** | 3.29 s | **2.50×** |
-
-### MetalEngine vs MLX-VLM
-
-On the 32K review, MetalEngine started streaming **1.96 seconds sooner** and finished **2.80 seconds sooner**.
-
-| Code review · 128 output tokens | MetalEngine | MLX-VLM |
-|---|---:|---:|
-| 2,049 input tokens · complete response | **1.87 s** | 2.36 s |
-| 32,585 input tokens · first text | **13.92 s** | 15.88 s |
-| 32,585 input tokens · decode rate | **97.5 tok/s** | 59.3 tok/s |
-| 32,585 input tokens · peak worker memory | **1.63 GB** | 5.04 GB |
+[Measurements](evals/m5-air/observations.csv) · [Build and model hashes](evals/m5-air/observations.json) · [Method](docs/PERFORMANCE.md)
 
 ## Quick start
 
@@ -80,9 +75,9 @@ swift build -c release --product lfm3-check
 | Combined throughput including prompt processing | **325.3 tok/s** | 115.6 tok/s |
 | Last client to receive first text | **152.5 ms** | 2,518.7 ms |
 
-When a long prompt arrived mid-reply, [adaptive admission](evals/m5-air/second-pass/http/#late-arrival) cut the longest pause from **2,595 ms to 255 ms**. It processes the new prompt in chunks so the active reply can keep streaming.
+When a long prompt arrived mid-reply, [adaptive admission](evals/m5-air/http/#late-arrival) cut the longest pause from **2,595 ms to 255 ms**. It processes the new prompt in chunks so the active reply can keep streaming.
 
-For [follow-up questions about an image or video](docs/USAGE.md#repeat-media), the media worker can reuse visual features within a session. It processes each question and its audio independently. [Repeated media measurements](evals/m5-air/second-pass/features/#release-worker) cover cache hits, changed files and session isolation.
+For [follow-up questions about an image or video](docs/USAGE.md#repeat-media), the media worker can reuse visual features within a session. It processes each question and its audio independently. [Repeated media measurements](evals/m5-air/features/#release-worker) cover cache hits, changed files and session isolation.
 
 ## Text generation
 
@@ -220,7 +215,7 @@ Each column represents a separate session. Wattage is the [measured device-wide 
 - **[Multimodal inference](docs/USAGE.md#mixed-requests-and-sampled-video)** projects audio and visual features into the language model. Streaming vision attention supports up to 8,192 prepared patches on supported hardware.
 - **[Speech synthesis](docs/USAGE.md#speech-generation)** overlaps Metal inference for the next frame with CPU synthesis of the current waveform.
 
-[Engine source](Sources/MetalEngine/) · [Source layout](docs/USAGE.md#source-layout) · [Kernel self-check](docs/USAGE.md#kernel-self-check) · [Evaluation suite](evals/README.md) · [Reproduce the benchmarks](evals/m5-air/historical/)
+[Engine source](Sources/MetalEngine/) · [Source layout](docs/USAGE.md#source-layout) · [Kernel self-check](docs/USAGE.md#kernel-self-check) · [Evaluation suite](evals/README.md) · [Reproduce the benchmarks](evals/benchmarks/)
 
 ## License
 

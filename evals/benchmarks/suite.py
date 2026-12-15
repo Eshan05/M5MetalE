@@ -14,10 +14,9 @@ MODE, DEST, *previous = sys.argv[1:]
 OUT = Path(DEST)
 PY = [sys.executable, "-B"]
 AIR = Path("evals/m5-air")
-H = AIR / "historical"
+CLIENTS = AIR / "clients"
 M = Path("evals/multimodal")
 SUITES = "batch media http speech decode cli concurrent widths agent quality long".split()
-HISTORY = bench.ARCHIVE.with_name("history.zip")
 PREFIX = {
     "prefix-short": [], "prefix-bf16": ["--head", "bf16", "--rounds", "2"],
     "prefix-cow": ["--rows", "4200", "--rounds", "2"],
@@ -91,17 +90,16 @@ def output(*cmd):
 
 
 def prepare():
-    for cmd in ("opencode", "say", "swiftc", "patch"):
+    for cmd in ("opencode", "say", "swiftc"):
         if not shutil.which(cmd):
             raise RuntimeError(f"Missing {cmd}")
     voices = {line.split()[0] for line in output("say", "-v", "?").splitlines() if line.strip()}
     if not {"Samantha", "Aman"} <= voices:
         raise RuntimeError("The name checks require the Aman and Samantha voices")
     Path(".venv-ref").symlink_to(bench.MLX / ".venv", target_is_directory=True)
-    stage("archives", *PY, AIR / "repro/rebuild.py", bench.ARCHIVE, TEMP / "replay", "--history", HISTORY)
     stage("charts", *PY, AIR / "charts.py", "--check")
     stage("published", *PY, "evals/benchmarks/published.py")
-    stage("build-clients", *PY, H / "measure.py", TEMP / "current", "prepare", "--archive", bench.ARCHIVE)
+    stage("build-clients", *PY, CLIENTS / "measure.py", TEMP / "current", "prepare", "--archive", bench.ARCHIVE)
     # Validate every invocation and exact input before starting the long runs.
     for cmd in (["zsh", "-n", AIR / "endurance.zsh"], ["zsh", "-n", M / "run.zsh"]):
         subprocess.run(cmd, check=True)
@@ -109,25 +107,23 @@ def prepare():
     for suite in ("burst", "mixed", "width2", "width3", "prompts", "design", "video"):
         if not cases(suite):
             raise ValueError(f"Empty {suite}")
-    stage("document-plan", bench.PYTHON, "-B", AIR / "attention/long_prefill.py", TEMP, "documents")
+    stage("document-plan", bench.PYTHON, "-B", "evals/long-context/controls.py", TEMP / "documents.json")
     documents = TEMP / "archive-documents"
     documents.mkdir()
     stage("document-fixtures", bench.PYTHON, "-B", "evals/long-context/document_cases.py", documents)
     if len(json.loads((documents / "answers.json").read_bytes())) != 22:
         raise ValueError("Incomplete archived document suite")
     stage("kernels", "bash", "evals/benchmarks/probes.sh", MODE, TEMP)
-    if not FULL:
-        stage("historical-preflight", "bash", "evals/benchmarks/history.sh", MODE, TEMP, OUT / "controls")
 
 
-def replay():
+def measure_release():
     current, soak = TEMP / "current", TEMP / "soak"
     stage("endurance", "zsh", AIR / "endurance.zsh", soak, "--four-rows")
     for name in SUITES:
-        stage(name, *PY, H / "measure.py", current, name)
-    stage("preserve", *PY, H / "preserve.py", current, soak, OUT / "evidence")
+        stage(name, *PY, CLIENTS / "measure.py", current, name)
+    stage("preserve", *PY, CLIENTS / "preserve.py", current, soak, OUT / "evidence")
     with (OUT / "release.json").open("xb") as data:
-        stage("score", *PY, H / "score.py", OUT / "evidence", OUT / "evidence", "--history", HISTORY, data=data)
+        stage("score", *PY, CLIENTS / "score.py", OUT / "evidence", OUT / "evidence", data=data)
 
 
 def extras():
@@ -140,7 +136,7 @@ def extras():
     stage("session", *PY, "evals/opencode/verify.py")
     with (OUT / "http-admission.jsonl").open("xb") as data:
         stage("http-admission", "env", f"BENCHMARK_WORK={TEMP}", *PY,
-              AIR / "second-pass/http/admission.py", data=data)
+              AIR / "http/admission.py", data=data)
     for name, flags in PREFIX.items():
         with (OUT / (name + ".csv")).open("xb") as data:
             stage(name, *PY, "evals/opencode/prefix.py", *flags, data=data)
@@ -161,14 +157,11 @@ def extras():
         score = json.loads((OUT / name / "score.json").read_bytes())
         if result != int(bool(score["failed_one_based"])):
             raise ValueError("Incomplete document evaluation")
-    stage("historical-runs", "bash", "evals/benchmarks/history.sh", MODE, TEMP, OUT / "controls")
-    for folder in ("experiments", "probes", "profile", "speculation"):
-        for f in (TEMP / folder).rglob("*"):
-            if (f.is_file() and ".build" not in f.parts
-                    and (f.suffix in (".csv", ".log", ".txt", ".jsonl") or f.name == "soak.csv.gz")):
-                target = OUT / f.relative_to(TEMP)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(f, target)
+    stage("visual-cache", "env", f"BENCHMARK_WORK={TEMP}", "bash", AIR / "features/replay.sh")
+    for name in ("features.csv", "checks.csv"):
+        shutil.copyfile(TEMP / "visual-cache" / name, OUT / name)
+    shutil.copytree(TEMP / "probes", OUT / "probes",
+                    ignore=lambda folder, names: [n for n in names if not n.endswith(".log")])
 
 
 def main():
@@ -210,9 +203,8 @@ def main():
                     context=[r["name"] for r in bench.collect.run.fixtures()],
                     mlxAdditional=dict(batches=8, speech=24, context=7),
                     regression=dict(archiveDocuments=22, documents=8, linked=12, controls=40, names=18, live=8),
-                    historical=["tile-search", "attention", "ffn", "vision", "energy", "sweep", "profile",
-                                "second-pass", "greens", "batch", "blocked", "head", "tail", "submit", "resident", "features", "experiments 1–6", "speculation"])
-        plan.update(httpQueue=["four", "late", "native", "two_still_alternate_wording", "admission"], prefix=PREFIX, prefill=["schedule","grouped","banded","swiglu"], publicStream32K=True)
+                    kernelChecks=True, visualCache=True, enduranceMinutes=15)
+        plan.update(httpQueue=["four", "late", "native", "two_still_alternate_wording", "admission"], prefix=PREFIX, publicStream32K=True)
         stage("stream-archive", *PY, REVIEW / "score.py")
     (OUT / "plan.json").write_text(json.dumps(plan, indent=2))
     pin_build(info)
@@ -228,7 +220,7 @@ def main():
         return
     if FULL:
         stage("public-subsets", *PY, "evals/benchmarks/once.py", OUT, OUT / "public", "--external", panel)
-        replay()
+        measure_release()
         stage("context-curve", *PY, "evals/benchmarks/context_curve.py", OUT / "context")
         bench.mlx_controls(OUT)
         os.environ["MLX_OMNI_PATH"] = str(bench.MODEL)
