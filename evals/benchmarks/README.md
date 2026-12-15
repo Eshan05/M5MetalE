@@ -15,8 +15,8 @@ python3 -B scripts/benchmark.py full "$out/next" --baseline "$out/first/snapshot
 | Command | Evidence |
 |---|---|
 | `smoke` | Packaged CLI checks plus five requests on each of MetalEngine, Ollama and MLX-VLM. Four have reference answers. The fifth checks a fixed 128-token output budget. Use this to verify the setup. |
-| `plan` | Builds the full request schedule, checks models, archives, tools, prompts, historical patches and reference scores, and compiles benchmark clients. It collects no new timings. |
-| `full` | Repeats the cross-engine workloads, runs the release clients and two 15-minute sessions for endurance and GPU token handoff, exercises the historical probes, and compares metrics and answers. Reserve several hours on an otherwise idle machine. |
+| `plan` | Builds the full request schedule, checks models, media inputs, tools, prompts and reference scores, and compiles benchmark clients. It collects no new timings. |
+| `full` | Repeats the cross-engine workloads, runs the release clients and one 15-minute endurance session, checks the current kernels, and compares metrics and answers. Reserve several hours on an otherwise idle machine. |
 
 ## Reading a result
 
@@ -36,14 +36,14 @@ The full suite runs 412 requests in the main matrix, a separate [72-request cont
 | Area | Checks and controls |
 |---|---|
 | Text and cache | All three engines process short, 2,049 and 32,585-token inputs. Seven frozen long-context cases check facts. Native tests compare logits, interleaved chats, shared prefixes, eviction, near-limit continuations and both CLI heads. The [public streaming comparison](../m5-air/mlx-vlm-32k/) requires six pairs, scored separately from the original generator. |
-| Concurrency and delivery | [Packaged HTTP checks](../m5-air/second-pass/http/) compare four simultaneous clients, late arrival, stream gaps, output hashes, cancellation and queue refill, and exercise native routes. [Release clients](../m5-air/historical/) measure batch, partial widths, overlapping media, HTTP, OpenCode tasks, CLI, prepared decode, media, speech, quality and long prompts. MLX-VLM adds matched batch sizes and output budgets. Its batch wall rate has a separate timing boundary. |
+| Concurrency and delivery | [Packaged HTTP checks](../m5-air/http/) compare four simultaneous clients, late arrival, stream gaps, output hashes, cancellation and queue refill, and exercise native routes. [Release clients](../m5-air/clients/) measure batch, partial widths, overlapping media, HTTP, OpenCode tasks, CLI, prepared decode, media, speech, quality and long prompts. MLX-VLM adds matched batch sizes and output budgets. Its batch wall rate has a separate timing boundary. |
 | Multimodal and quality | Images, OCR, charts, conflicting evidence, spoken questions and transcription across the three engines. The silent video comparison supplies MLX-VLM with sampled frames and timestamps. Native movie checks include synchronized audio. No Ollama MP4 measurement is inferred. The 22 archived document questions, 20 regression cases and 40 development controls are scored separately. |
 | Speech | Replayed live packets, name accuracy, native synthesis and waveform checks. The MetalEngine/Ollama client times first audio and completion. MLX-VLM measures whole-waveform generation only. |
-| Historical experiments | [Replay scripts](history.sh) cover prefill, tiling, KV and attention, feed-forward kernels, [greedy selection](../m5-air/second-pass/head/), [final-layer prefill](../m5-air/second-pass/tail/), [Metal 4 submission](../m5-air/second-pass/submit/), [GPU token handoff](../m5-air/second-pass/resident/), [session-scoped visual features](../m5-air/second-pass/features/), profiling, speculative verification, batch variants, streaming audio and [six prototypes](../m5-air/experiments/). [Isolated checks](probes.sh) cover Swift and shader parity. Saved-only experiment records are rescored. Their old measurements never fill a missing current run. |
+| Production checks | [Shader and Swift probes](probes.sh) test attention, convolution, vision, projections, weight unpacking, prefixes, tokenizer and document selection. The [visual cache](../m5-air/features/) runs timed release requests and separate instrumented checks. |
 
 ## Provision a dedicated runner
 
-Use a base Apple M5, Apple Command Line Tools with Swift 6.3, Python 3.12+ with assertions enabled, Git, Ollama and a local [pinned model store](../long-context/manifest.json). The original comparison used macOS 26.6 and Ollama 0.40.19. Set `OLLAMA_MODELS` to the absolute store path if needed. The full plan also needs OpenCode, the macOS Aman and Samantha voices and the private [runs.zip and history.zip](../m5-air/repro/README.md) together. Set `METALENGINE_ARCHIVE` to the absolute path of runs.zip. The default directory is `~/Dev/Data/MetalEngine/m5-air-202612`.
+Use a base Apple M5, Apple Command Line Tools with Swift 6.3, Python 3.12+ with assertions enabled, Git, Ollama and a local [pinned model store](../long-context/manifest.json). The original comparison used macOS 26.6 and Ollama 0.40.19. Set `OLLAMA_MODELS` to the absolute store path if needed. The full plan also needs OpenCode, the macOS Aman and Samantha voices and the private [runs.zip media fixtures](../m5-air/repro/). Set `METALENGINE_ARCHIVE` to the absolute path of runs.zip. The default directory is `~/Dev/Data/MetalEngine/m5-air-202612`.
 
 Set `MLX_VLM_HOME` to the prepared environment, default `~/Dev/Tools/mlx-vlm`. It contains `.venv/bin/python` and `models/lfm3-omni`. To prepare a **new** environment on the same APFS volume as the model store, obtain the [pinned upstream chat template](https://huggingface.co/LiquidAI/LFM3-Omni-2B/blob/8a1db8d1217a2d50931d2b2e65038c9b362e2a83/chat_template.jinja) and run the following once.
 
@@ -83,7 +83,7 @@ python3 -B evals/benchmarks/once.py "$out/full" "$out/public" --external "$panel
 python3 -B evals/benchmarks/observations.py "$out" "$out/report"
 ~~~
 
-Use `$out/full` as the package directory for the export example. Use `--resume` on an interrupted comparison only when the package, cases and model digests match. The exporter removes prompts, media and responses. A single pass cannot establish variance, sustained speed or a passing repeated CI baseline. Historical controls that modify the runtime use their own builds. Native diagnostic clients link to a separate testing library. The shipping worker and its resource bundle are checked between stages.
+Use `$out/full` as the package directory for the export example. Use `--resume` on an interrupted comparison only when the package, cases and model digests match. The exporter removes prompts, media and responses. A single pass cannot establish variance, sustained speed or a passing repeated CI baseline. Native diagnostic clients link to a separate testing library. The shipping worker and its resource bundle are checked between stages.
 
 To check the local CLI against the published measurements, run `python3 -B evals/benchmarks/published.py --current` from the checkout. It requires the same runtime sources, worker bytes and shader bundle. A separate rebuild can produce a different binary even with identical sources. Normal CI validates the published data and warns on changed runtime inputs so a new build can still be benchmarked.
 
@@ -103,16 +103,8 @@ python3 -B evals/m5-air/charts.py --check
 | [OCRBench](https://huggingface.co/datasets/echo840/OCRBench) | Twelve test rows starting at zero with stride 83. Lowercase, collapse whitespace and check answer containment. |
 | [OmniBench](https://huggingface.co/datasets/m-a-p/OmniBench) | Twelve train rows starting at zero with stride 95. Exclude row 1045 because its 30-second audio exceeds the 20-second limit. Score a single choice letter with an optional final period. |
 
-These are fixed development subsets with local scoring. See the [selection code](public_cases.py) for pinned revisions, output limits and rules. Keep dataset payloads and individual responses outside Git.
+These are fixed development subsets with local scoring. The full summary lists which questions each engine alone got right in each pair and which questions all three missed. Case identifiers must match the plan for every engine. See the [selection code](public_cases.py) for pinned revisions, output limits and rules. Keep dataset payloads and individual responses outside Git.
 
 ## Recovering measurements
 
-The full and plan jobs restore earlier kernel data into their disposable checkout before any historical scoring. The [index](history-data.json) records a SHA-256 per file. The preferred source is `~/Dev/Data/MetalEngine/history-b942557.zip`, configurable through `METALENGINE_HISTORY_DATA`. An absent archive falls back to Git commit `b942557`. A corrupt archive fails verification. A shallow checkout needs the original commit available locally.
-
-~~~sh
-dest=$(mktemp -d "$HOME/Dump/Scratch/metale-history.XXXXXXXX")
-python3 -B evals/benchmarks/history_data.py "$dest/measurements"
-python3 -B evals/benchmarks/history_data.py "$dest/all" --git --all
-~~~
-
-The second command includes retired reports and the old reference directory. To run an older standalone scorer with its relative input paths, overlay the first restore on a disposable copy of the repository. The main checkout only needs the current fixtures in [evals/reference](../reference/).
+The [pre-retirement revision](https://github.com/Eshan05/M5MetalE/blob/eb0c53edf0f61e1a2d8d8483ee9f6098ce8ba600/evals/benchmarks/README.md#recovering-measurements) preserves the experimental patch chains and recovery instructions. Current jobs require only the checked-out sources, tools, checkpoint and evaluation inputs. Older snapshots still supply matching measurements. Retired experiments no longer count as missing results.

@@ -19,31 +19,13 @@ The [runner](listen_latency.py) feeds 20 ms packets on a monotonic clock. Sender
 
 The four clips cover 2.89–8.29 seconds. Three longer or conversational development recordings (7.73–16.74 s) took 220, 205 and 256 ms to finalize in one pass each. For matched words, their estimated median stable word delays were 519, 517 and 474 ms, respectively. Those clips are private, excluded from the public measurements and absent from this repository. Shorter draft intervals can expose more temporary misrecognitions. A provisional result may even repeat the transcription instruction. Use the final output for downstream actions.
 
-## Repeating the comparison
+## Measure the current worker
 
-From the repository root with the [local prerequisites](../m5-air/repro/README.md#environment), rebuild the current CLI and reconstruct the earlier control in a new directory. Keep the baseline executable beside its own SwiftPM resource bundle.
-
-~~~sh
-set -eu
-root=$PWD
-work=$(mktemp -d "$HOME/Dump/Scratch/metal-listen.XXXXXXXX")
-cp -R Package.swift Sources "$work/"
-(
-  cd "$work"
-  git apply --unidiff-zero --directory=Sources "$root/evals/multimodal/listen-control.patch"
-  git apply --unidiff-zero --directory=Sources/MetalEngine "$root/evals/m5-air/historical/live-decode.patch"
-  swift build -c release --product lfm3-check -j 3
-  cp .build/release/lfm3-check .build/release/baseline
-)
-swift build -c release --product lfm3-check -j 3
-python3 -B evals/multimodal/listen.py
-python3 -B evals/multimodal/listen_latency.py "$work/.build/release/baseline" .build/release/lfm3-check --rounds 2 > "$work/trials.jsonl"
-~~~
-
-The [synthetic name results](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/multimodal/listen-names.jsonl) cover nine names spoken by two voices. All 18 final sentences matched the normalized references. To repeat the test, run the following with the Aman and Samantha voices already installed. The generated WAVs are in the specified new directory. A name must match a contiguous sequence of whole words, ignoring case and punctuation. These are complete-file inputs for final accuracy only.
+Run the four development clips against the shipping worker. The [original comparison](https://github.com/Eshan05/M5MetalE/blob/eb0c53edf0f61e1a2d8d8483ee9f6098ce8ba600/evals/multimodal/listen-latency.md) documents the earlier control.
 
 ~~~sh
-python3 -B evals/multimodal/listen_names.py "$work/names" > "$work/names.jsonl"
+swift build -c release --product lfm3-check
+python3 -B evals/multimodal/listen_latency.py .build/release/lfm3-check --rounds 2
 ~~~
 
 ## Optional Apple controls

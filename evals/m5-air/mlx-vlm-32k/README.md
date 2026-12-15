@@ -40,13 +40,4 @@ python3 -B "$bench/score.py" "$out/trials.jsonl"
 
 The [two additional pairs](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/mlx-vlm-32k/original-driver.jsonl) used the archived driver unchanged against the current build. MetalEngine completed in **16.52 s** on average versus **18.50 s** for MLX-VLM, a **10.7%** reduction. The two individual comparisons were 16.47 vs 18.80 s and 16.56 vs 18.20 s. Median first-token times were 15.19 and 16.58 s. Pooled decode reached 95.39 and 66.16 tok/s. Both orders favored MetalEngine. Each engine matched its own archived response and all six of its new responses byte for byte.
 
-This control uses the original 12-token magnetic compass warmup. MLX-VLM returns timestamps, generated IDs and prompt IDs through the worker pipe, which counts toward wall time. The local archive is required only for this control. On the measurement machine, use a fresh output directory because the driver creates its own extended results folder. Run from the checkout root. The temporary copy of the driver uses the current directory in place of its original hardcoded path. The historical baseline binary argument is unused for the extended suite.
-
-~~~sh
-archive="$HOME/Dev/Data/MetalEngine/text-zRQGCe9E"
-control=$(mktemp -d "$HOME/Dump/Scratch/metal-review.XXXXXXXX")
-cp "$archive"/{vlm.py,extended.json} "$control/"
-sed 's|^root=Path.home().*|root=Path.cwd()|' "$archive/bench.py" > "$control/bench.py"
-HF_HUB_OFFLINE=1 "$HOME/Dev/Tools/mlx-vlm/run" python -B "$control/bench.py" \
-  "$PWD/.build/release/lfm3-check" extended
-~~~
+This control uses the original 12-token magnetic compass warmup. MLX-VLM returns timestamps, generated IDs and prompt IDs through the worker pipe, which counts toward wall time. [Archived control instructions](https://github.com/Eshan05/M5MetalE/blob/eb0c53edf0f61e1a2d8d8483ee9f6098ce8ba600/evals/m5-air/mlx-vlm-32k/README.md) describe the original driver.

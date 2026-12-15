@@ -1,5 +1,0 @@
---- a/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
-+++ b/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
-@@ -1558 +1558 @@
--        } else if apple10 && down && (320...480).contains(mp) && mp != 384
-+        } else if apple10 && down && (288...480).contains(mp) && mp != 384
