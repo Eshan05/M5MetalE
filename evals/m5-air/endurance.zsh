@@ -20,8 +20,10 @@ run.tokenizer()
 case, = (c for c in run.fixtures() if c['name'] == 'fiction-analysis')
 (Path(sys.argv[1]) / 'cases.json').write_text(json.dumps([case]))
 PY
-swift build -c release -j 4 -Xswiftc -enable-testing --target MetalEngine --scratch-path "$out/build"
-release="$out/build/release"
+release=${METAL_TEST_LIB:-"$out/build/release"}
+if [[ -z ${METAL_TEST_LIB:-} ]]; then
+    swift build -c release -j 4 -Xswiftc -enable-testing --target MetalEngine --scratch-path "$out/build"
+fi
 cp -R "$release/MetalEngine_MetalEngine.bundle" "$out/"
 swiftc -swift-version 6 -O -I "$release/Modules" evals/m5-air/endurance.swift \
   "$release"/MetalEngine.build/*.swift.o -framework ImageIO -framework CoreGraphics -o "$out/sustained"

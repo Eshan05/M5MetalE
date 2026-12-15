@@ -126,12 +126,12 @@ def encode(features):
 
 if __name__ == "__main__":
     # features are mel-major [mel * frames + frame]
-    raw = np.loadtxt("ref/audio_features_py.txt", dtype=np.float32)
+    raw = np.loadtxt("evals/reference/audio_features_py.txt", dtype=np.float32)
     frames = int(sys.argv[1]) if len(sys.argv) > 1 else 249
     mel = 128
     feats = mx.array(raw.reshape(mel, frames))
     out = encode(feats)
     mx.eval(out)
     print("out", out.shape)
-    np.save("ref/audio_encoder_mlx.npy", np.array(out))
-    print("saved ref/audio_encoder_mlx.npy")
+    np.save("evals/reference/audio_encoder_mlx.npy", np.array(out))
+    print("saved evals/reference/audio_encoder_mlx.npy")

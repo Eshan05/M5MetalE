@@ -1,9 +1,9 @@
 .build/
 .venv-ref/
-ref/*.npy
-ref/*.bin
-ref/*.txt
-ref/*.npz
-ref/*.json
+evals/reference/*.npy
+evals/reference/*.bin
+evals/reference/*.txt
+evals/reference/*.npz
+evals/reference/*.json
 __pycache__/
-ref/*.log
+evals/reference/*.log

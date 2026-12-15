@@ -148,7 +148,7 @@ func topK(_ logits: [Float], _ k: Int) -> [(Int, Float)] {
 
 // Audio encoder: WAV -> frontend -> encoder -> projector embeddings.
 if args.contains("--audio-encoder") {
-    let data = try Data(contentsOf: URL(fileURLWithPath: "ref/speech.wav"))
+    let data = try Data(contentsOf: URL(fileURLWithPath: "evals/reference/speech.wav"))
     let (samples, rate) = try LFM3AudioFrontend.decodeWAV(data)
     let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
     let features = LFM3AudioFrontend().extract(samples: mono)
@@ -161,14 +161,14 @@ if args.contains("--audio-encoder") {
     print(String(format: "audio encoder: %d tokens x %d in %.2f s",
                  tokens, out.count / tokens, Date().timeIntervalSince(t0)))
     try out.map { String($0) }.joined(separator: "\n")
-        .write(toFile: "ref/audio_encoder_swift.txt", atomically: true, encoding: .utf8)
+        .write(toFile: "evals/reference/audio_encoder_swift.txt", atomically: true, encoding: .utf8)
     exit(0)
 }
 
 // Audio front-end check: WAV -> log-mel features.
 if args.contains("--audio") {
     let wi = args.firstIndex(of: "--audio")!
-    let path = args.count > wi + 1 ? args[wi + 1] : "ref/speech.wav"
+    let path = args.count > wi + 1 ? args[wi + 1] : "evals/reference/speech.wav"
     let data = try Data(contentsOf: URL(fileURLWithPath: path))
     let (samples, rate) = try LFM3AudioFrontend.decodeWAV(data)
     let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
@@ -179,7 +179,7 @@ if args.contains("--audio") {
     print(String(format: "audio: %d samples @ %d Hz -> %d frames, %d tokens in %.1f ms",
                  mono.count, rate, features.frames, features.tokens, dt * 1e3))
     try features.data.map { String($0) }.joined(separator: "\n")
-        .write(toFile: "ref/audio_features_swift.txt", atomically: true, encoding: .utf8)
+        .write(toFile: "evals/reference/audio_features_swift.txt", atomically: true, encoding: .utf8)
     exit(0)
 }
 
@@ -205,7 +205,7 @@ if args.contains("--staged-proj") {
     let K = matrix.cols
     let N = matrix.rows
 
-    let source = try String(contentsOf: URL(fileURLWithPath: "ref/mpp_proj.metal"), encoding: .utf8)
+    let source = try String(contentsOf: URL(fileURLWithPath: "evals/reference/mpp_proj.metal"), encoding: .utf8)
     let options = MTLCompileOptions()
     if #available(macOS 26.0, *) { options.languageVersion = .version4_0 } else { exit(1) }
     let library = try ctx.device.makeLibrary(source: source, options: options)
@@ -307,7 +307,7 @@ if args.contains("--staged-proj") {
 // compiler (no offline `metal` tool needed).
 if args.contains("--mpp") {
     let ctx = try MetalContext()
-    let source = try String(contentsOf: URL(fileURLWithPath: "ref/mpp_toy.metal"), encoding: .utf8)
+    let source = try String(contentsOf: URL(fileURLWithPath: "evals/reference/mpp_toy.metal"), encoding: .utf8)
     let options = MTLCompileOptions()
     if #available(macOS 26.0, *) {
         options.languageVersion = .version4_0
@@ -378,7 +378,7 @@ if args.contains("--mpp-proj") {
     let K = args.count > pi + 2 ? Int(args[pi + 2])! : 1024
     let N = 2560
     let ctx = try MetalContext()
-    let source = try String(contentsOf: URL(fileURLWithPath: "ref/mpp_proj.metal"), encoding: .utf8)
+    let source = try String(contentsOf: URL(fileURLWithPath: "evals/reference/mpp_proj.metal"), encoding: .utf8)
     let options = MTLCompileOptions()
     if #available(macOS 26.0, *) { options.languageVersion = .version4_0 } else { exit(1) }
     let library = try ctx.device.makeLibrary(source: source, options: options)
@@ -459,13 +459,13 @@ if args.contains("--mpp-proj") {
 
 // Image preprocessing cross-check against the media.go port.
 if args.contains("--preprocess") {
-    let raw = try Data(contentsOf: URL(fileURLWithPath: "ref/image_test_rgb.bin"))
+    let raw = try Data(contentsOf: URL(fileURLWithPath: "evals/reference/image_test_rgb.bin"))
     let rgb = [UInt8](raw)
     let p = LFM3ImagePreprocess.prepare(rgb: rgb, width: 100, height: 61)
     var out = Data()
     p.pixels.withUnsafeBufferPointer { out.append(Data(buffer: $0)) }
-    try out.write(to: URL(fileURLWithPath: "ref/image_swift_patches.bin"))
-    try "\(p.gridHeight) \(p.gridWidth)\n".write(toFile: "ref/image_swift_geom.txt", atomically: true, encoding: .utf8)
+    try out.write(to: URL(fileURLWithPath: "evals/reference/image_swift_patches.bin"))
+    try "\(p.gridHeight) \(p.gridWidth)\n".write(toFile: "evals/reference/image_swift_geom.txt", atomically: true, encoding: .utf8)
     print("preprocess: grid \(p.gridHeight)x\(p.gridWidth), \(p.pixels.count) values")
     exit(0)
 }
@@ -493,7 +493,7 @@ if args.contains("--image") {
     let image: (width: Int, height: Int, rgb: [UInt8])
     switch mediaArgs.count {
     case 0:
-        let data = try Data(contentsOf: URL(fileURLWithPath: "ref/image_test_rgb.bin"))
+        let data = try Data(contentsOf: URL(fileURLWithPath: "evals/reference/image_test_rgb.bin"))
         image = (100, 61, [UInt8](data))
     case 1:
         let data = try Data(contentsOf: URL(fileURLWithPath: mediaArgs[0]))
@@ -550,7 +550,7 @@ if args.contains("--image") {
         suffix = ids[(marker + 1)...]
     } else {
         prefix = []
-        suffix = try String(contentsOfFile: "ref/image_prompt_text.ids", encoding: .utf8)
+        suffix = try String(contentsOfFile: "evals/reference/image_prompt_text.ids", encoding: .utf8)
             .split(separator: " ").map { Int($0)! }[...]
     }
     let mediaStart = prefix.count + 1
@@ -644,8 +644,8 @@ if args.contains("--audio-gen") {
     func idFile(_ name: String) throws -> [Int] {
         try String(contentsOfFile: name, encoding: .utf8).split(separator: " ").map { Int($0)! }
     }
-    let prefix = try idFile("ref/audio_prompt_prefix.ids")
-    let suffix = try idFile("ref/audio_prompt_suffix.ids") + [124901, 124902]
+    let prefix = try idFile("evals/reference/audio_prompt_prefix.ids")
+    let suffix = try idFile("evals/reference/audio_prompt_suffix.ids") + [124901, 124902]
     let audio: (values: [Float], tokens: Int)
     var image: (values: [Float], tokens: Int)?
     if hasImage {
@@ -674,7 +674,7 @@ if args.contains("--audio-gen") {
         spans.append(MediaFeatures.Span(startRow: ids.count + 1, rows: image.tokens, values: image.values))
         ids += [125009] + Array(repeating: 125030, count: image.tokens) + [125010]
     }
-    let text = try idFile(hasImage ? "ref/mixed_prompt_text.ids" : (promptFile ?? "ref/audio_prompt_text.ids"))
+    let text = try idFile(hasImage ? "evals/reference/mixed_prompt_text.ids" : (promptFile ?? "evals/reference/audio_prompt_text.ids"))
     ids += text + suffix
     let context = requestedContext(default: 4096)
     guard ids.count <= context, maxTokens <= context - ids.count else {
@@ -716,7 +716,7 @@ if args.contains("--mixed") {
     let vision = LFM3VisionGPUModel(store: store, ctx: ctx)
     let audioEncoder = LFM3AudioEncoder(store: store)
     let gpuModel = try LFM3GPUModel(leanFrom: store, ctx: ctx, quantizedHead: true)
-    let textIds = try String(contentsOfFile: "ref/image_prompt_text.ids", encoding: .utf8)
+    let textIds = try String(contentsOfFile: "evals/reference/image_prompt_text.ids", encoding: .utf8)
         .split(separator: " ").map { Int($0)! }
 
     let (samples, rate) = try LFM3AudioFrontend.decodeWAV(Data(contentsOf: URL(fileURLWithPath: wavPath)))
@@ -760,7 +760,7 @@ if args.contains("--vision") {
     // Optional: --vision <pixels.bin> <height> <width>
     let vi = args.firstIndex(of: "--vision")!
     let hasFile = args.count > vi + 3
-    let pixelsPath = hasFile ? args[vi + 1] : "ref/vision_pixels.bin"
+    let pixelsPath = hasFile ? args[vi + 1] : "evals/reference/vision_pixels.bin"
     let gridH = hasFile ? Int(args[vi + 2])! : 8
     let gridW = hasFile ? Int(args[vi + 3])! : 8
     let raw = try Data(contentsOf: URL(fileURLWithPath: pixelsPath))
@@ -782,7 +782,7 @@ if args.contains("--vision") {
                      gridH, gridW, out.count, Date().timeIntervalSince(t0)))
     }
     try out.map { String($0) }.joined(separator: "\n")
-        .write(toFile: args.contains("--gpu") ? "ref/vision_gpu.txt" : "ref/vision_swift.txt",
+        .write(toFile: args.contains("--gpu") ? "evals/reference/vision_gpu.txt" : "evals/reference/vision_swift.txt",
                atomically: true, encoding: .utf8)
     exit(0)
 }

@@ -292,7 +292,7 @@ func transcribe(_ packets: [[Float]], rate: Int, onDraft: (String) -> Void) thro
 }
 ```
 
-The encoder preserves overlapping STFT samples, convolution history, sliding attention and absolute positions. Before 64 encoder tokens, previews use disposable CPU state. At 64 tokens the encoder can use the same TensorOps path as a complete clip. If a Metal operation fails, the encoder rebuilds its history from the retained downsampled rows on CPU. The [encoder measurements](../evals/m5-air/second-pass/GREENS.md#5-streaming-audio-encoding) exclude draft decoding.
+The encoder preserves overlapping STFT samples, convolution history, sliding attention and absolute positions. Before 64 encoder tokens, previews use disposable CPU state. At 64 tokens the encoder can use the same TensorOps path as a complete clip. If a Metal operation fails, the encoder rebuilds its history from the retained downsampled rows on CPU. The [encoder measurements](../evals/m5-air/second-pass/#streaming-audio-encoding) exclude draft decoding.
 
 ## Speech generation
 
@@ -336,10 +336,10 @@ partial playback. The CLI writes a signed 16-bit WAV only on success.
 
 ## Optional local input checks
 
-From the project root, with the existing prompt ID files in `ref/`:
+From the project root, with the existing prompt ID files in `evals/reference/`:
 
 ```sh
-.build/release/lfm3-check --audio-gen ref/quiet_speech.wav 32 --speech-check
+.build/release/lfm3-check --audio-gen evals/reference/quiet_speech.wav 32 --speech-check
 .build/release/lfm3-check --read-digits /path/to/cropped-code.png
 ```
 

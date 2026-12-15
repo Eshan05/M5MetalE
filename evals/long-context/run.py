@@ -67,9 +67,10 @@ def run_native(cache, cases, output, repeats):
     with tempfile.TemporaryDirectory(prefix="lfm3-eval-", dir=output.parent) as folder:
         work = Path(folder)
         build = work / "build"
-        subprocess.run(["swift", "build", "-c", "release", "-Xswiftc", "-enable-testing",
-                        "--package-path", ROOT, "--scratch-path", build], check=True)
-        release = build / "release"
+        if "METAL_TEST_LIB" not in os.environ:
+            subprocess.run(["swift", "build", "-c", "release", "-Xswiftc", "-enable-testing",
+                            "--package-path", ROOT, "--scratch-path", build], check=True)
+        release = Path(os.environ.get("METAL_TEST_LIB", build / "release"))
         objects = sorted((release / "MetalEngine.build").glob("*.swift.o"))
         if not objects:
             raise FileNotFoundError("SwiftPM MetalEngine release objects")

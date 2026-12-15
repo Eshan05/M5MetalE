@@ -11,8 +11,8 @@ import mlx.core as mx
 sys.path.insert(0, '.')
 import lfm3_reference as R
 
-ids = [125009] + [125030] * 77 + [125010] + [int(t) for t in open('ref/image_prompt_text.ids').read().split()]
-features = mx.array(np.load('ref/vision_mlx_1422.npy'))
+ids = [125009] + [125030] * 77 + [125010] + [int(t) for t in open('evals/reference/image_prompt_text.ids').read().split()]
+features = mx.array(np.load('evals/reference/vision_mlx_1422.npy'))
 
 E = R.tensor(f"{R.PREFIX}.embed_tokens.weight")
 h = E[mx.array(ids)]

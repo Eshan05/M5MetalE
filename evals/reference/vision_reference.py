@@ -132,12 +132,12 @@ def forward(pixels):
 if __name__ == "__main__":
     if len(sys.argv) > 3:
         pixels = np.fromfile(sys.argv[3], dtype=np.float32).reshape(N, 1536)
-        out_name = sys.argv[4] if len(sys.argv) > 4 else "ref/vision_mlx.npy"
+        out_name = sys.argv[4] if len(sys.argv) > 4 else "evals/reference/vision_mlx.npy"
     else:
         rng = np.random.default_rng(0)
         pixels = rng.standard_normal((N, 1536)).astype(np.float32)
-        pixels.tofile("ref/vision_pixels.bin")
-        out_name = "ref/vision_mlx.npy"
+        pixels.tofile("evals/reference/vision_pixels.bin")
+        out_name = "evals/reference/vision_mlx.npy"
     out = forward(mx.array(pixels))
     mx.eval(out)
     print("out", out.shape)

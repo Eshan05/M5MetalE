@@ -42,8 +42,13 @@ def write(path, value):
 
 
 def build(root):
-    command(["swift", "build", "-c", "release", "-j", "4", "-Xswiftc", "-enable-testing"], REPO)
-    lib = REPO / ".build/release"
+    if "METAL_TEST_LIB" in os.environ:
+        lib = Path(os.environ["METAL_TEST_LIB"])
+    else:
+        command(["swift", "build", "-c", "release", "-j", "4"], REPO)
+        command(["swift", "build", "-c", "release", "-j", "4", "--target", "MetalEngine",
+                 "--scratch-path", root / "testing", "-Xswiftc", "-enable-testing"], REPO)
+        lib = root / "testing/release"
     objects = sorted((lib / "MetalEngine.build").glob("*.swift.o"))
     if not objects:
         raise FileNotFoundError("SwiftPM library objects")
@@ -63,8 +68,10 @@ def build(root):
             shutil.copytree(lib / bundle, folder / bundle)
         # The original quality driver predates Swift 6 actor isolation.
         language = "5" if src.endswith("/media-bench.swift") else "6"
-        flags = ["swiftc", "-swift-version", language, "-O", "-I", lib / "Modules"]
-        command([*flags, DRIVERS / src, *objects, "-framework", "ImageIO",
+        module = lib if src.startswith("round23/") else REPO / ".build/release"
+        flags = ["swiftc", "-swift-version", language, "-O", "-I", module / "Modules"]
+        linked = sorted((module / "MetalEngine.build").glob("*.swift.o"))
+        command([*flags, DRIVERS / src, *linked, "-framework", "ImageIO",
                  "-framework", "CoreGraphics", "-o", root / target], root)
     command(["swiftc", "metal-engine-jain/thermal.swift", "-o", "metal-engine-jain/thermal"], root)
     return {name: sha(root / name) for name in outputs.values()}
@@ -78,6 +85,8 @@ def prepare(root, archive):
         shutil.copytree(directory, root / directory.name)
     # Old Python scripts use sibling directories. Recreate the layout locally.
     (root / "metal-engine").symlink_to(REPO, target_is_directory=True)
+    patch(root / "metal-engine-expanded-evals/fixtures.py", "REPO/'ref/speech.wav'",
+          "REPO/'evals/reference/speech.wav'")
     helper = root / "metal-engine-expanded-evals/evals.py"
     patch(helper, "root=Path.home()/'.ollama/models'",
           "root=Path(os.environ.get('OLLAMA_MODELS') or Path.home()/'.ollama/models')")

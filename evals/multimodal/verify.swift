@@ -128,7 +128,7 @@ func checkSpeechScreen() throws {
     precondition(!SpeechScreen.likelyNonSpeech(Array(repeating: 0, count: 16000)))
     for (name, suppress) in [("speech", false), ("quiet_speech", false),
                              ("short_speech", false), ("music", true), ("noise", true)] {
-        let data = try Data(contentsOf: URL(fileURLWithPath: "ref/\(name).wav"))
+        let data = try Data(contentsOf: URL(fileURLWithPath: "evals/reference/\(name).wav"))
         let (samples, rate, _) = try LFM3AudioFrontend.decodeWAVWithSilence(data)
         let mono = LFM3AudioFrontend.resample(samples, from: rate, to: 16000)
         precondition(SpeechScreen.likelyNonSpeech(mono) == suppress, "speech screen: \(name)")

@@ -58,7 +58,7 @@ def extract(samples, nfft=400, hop=160, mels=128, rate=16000):
 
 
 if __name__ == "__main__":
-    samples, rate = read_wav(sys.argv[1] if len(sys.argv) > 1 else "ref/speech.wav")
+    samples, rate = read_wav(sys.argv[1] if len(sys.argv) > 1 else "evals/reference/speech.wav")
     feats, frames = extract(samples, rate=rate)
-    np.savetxt("ref/audio_features_py.txt", feats.reshape(-1), fmt="%.9g")
+    np.savetxt("evals/reference/audio_features_py.txt", feats.reshape(-1), fmt="%.9g")
     print("frames", frames, "tokens", (frames + 7) // 8, "mels", feats.shape[0])
