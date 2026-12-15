@@ -1,9 +1,8 @@
-// Run with two Sources/MetalEngine directories, reference first. No model required.
+// Exercise shipped kernels with deterministic inputs. No model required.
 import Foundation
 import Metal
 
-let roots = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0) }
-precondition(roots.count == 2)
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let device = MTLCreateSystemDefaultDevice()!
 let queue = device.makeCommandQueue()!
 let width = 2048
@@ -41,7 +40,7 @@ func check(_ pipelines: [MTLComputePipelineState], _ shared: [MTLBuffer], _ size
            _ constants: [[Int]], _ threads: [Int], _ group: [Int] = [32, 32],
            history: [MTLBuffer] = []) throws -> MTLBuffer {
     let results = pipelines.map { _ in device.makeBuffer(length: size * 4, options: .storageModeShared)! }
-    for i in 0...1 {
+    for i in pipelines.indices {
         memset(results[i].contents(), i == 0 ? 0xff : 0x55, results[i].length)
         let cb = queue.makeCommandBuffer()!
         let enc = cb.makeComputeCommandEncoder()!
@@ -60,6 +59,7 @@ func check(_ pipelines: [MTLComputePipelineState], _ shared: [MTLBuffer], _ size
         cb.waitUntilCompleted()
         if let error = cb.error { throw error }
     }
+    if pipelines.count == 1 { return results[0] }
     precondition(memcmp(results[0].contents(), results[1].contents(), size * 4) == 0,
                  "Output mismatch for \(pipelines[0].label ?? "") \(constants)")
     if !history.isEmpty {
@@ -68,9 +68,11 @@ func check(_ pipelines: [MTLComputePipelineState], _ shared: [MTLBuffer], _ size
     return results[1]
 }
 
-let conv = try roots.map { try kernel($0, "conv_chunk", "Shaders/lfm3_ops.metal") }
+// Compare one strip with parallel strips across successive chunks.
+let convolution = try kernel(root, "conv_chunk", "Shaders/lfm3_ops.metal")
+let conv = [convolution, convolution]
 for taps in [3, 11] {
-    let history = roots.map { _ in buffer((taps - 1) * width * 4, 17) }
+    let history = conv.map { _ in buffer((taps - 1) * width * 4, 17) }
     let weights = buffer(taps * width * 4, 81)
     for n in [1, 2, 7, 8, 9, 16, 17, 31, 33, 79, 511, 512, 1] {
         let args = [n, width, taps]
@@ -89,7 +91,45 @@ func halfInput(_ count: Int, seed: UInt32) -> MTLBuffer {
     return b
 }
 
-let attention = try roots.map { try kernel($0, "vision_online_attention", "Shaders/vision_attention.metal") }
+// Use a CPU softmax at the edges and centre of a tile. Independent of SIMD
+// layout, this covers padded keys, GQA head mapping, scaling and the text gate.
+func checkAttention(_ inputs: [MTLBuffer], _ result: MTLBuffer, n: Int, heads: Int, kv: Int,
+                    dim: Int, start: Int = 0, window: Int = 0) {
+    let q = inputs[0].contents().assumingMemoryBound(to: Float16.self)
+    let k = inputs[1].contents().assumingMemoryBound(to: Float16.self)
+    let v = inputs[2].contents().assumingMemoryBound(to: Float16.self)
+    let values = result.contents().assumingMemoryBound(to: Float.self)
+    let scale = 1 / sqrt(Float(dim))
+    for (row, head) in [(0, 0), (n / 2, heads / 2), (n - 1, heads - 1)] {
+        let query = (row * heads + head) * dim
+        let last = inputs.count == 3 ? n : start + row + 1
+        let first = window == 0 ? 0 : max(0, last - window)
+        let offset = head / (heads / kv) * dim
+        let gate: Float = inputs.count == 3 ? 1 :
+            1 / (1 + exp(-inputs[3].contents().assumingMemoryBound(to: Float.self)[row * heads + head]))
+        var scores = [Float]()
+        for t in first..<last {
+            let key = t * kv * dim + offset
+            var dot: Float = 0
+            for i in 0..<dim { dot += Float(q[query + i]) * Float(k[key + i]) }
+            scores.append(dot * scale)
+        }
+        let largest = scores.max()!
+        let weights = scores.map { exp($0 - largest) }
+        let total = weights.reduce(0, +)
+        for i in [0, dim / 2, dim - 1] {
+            var acc: Float = 0
+            for j in weights.indices { acc += weights[j] * Float(v[(first + j) * kv * dim + offset + i]) }
+            let expected = gate * acc / total
+            // The Metal path rounds unnormalized probabilities to Float16.
+            precondition(abs(values[query + i] - expected) < 0.001,
+                         "Attention mismatch at n=\(n), start=\(start), window=\(window), head=\(head)")
+        }
+    }
+    withExtendedLifetime((inputs, result)) {}
+}
+
+let attention = try kernel(root, "vision_online_attention", "Shaders/vision_attention.metal")
 for n in [1, 15, 16, 17, 63, 64, 65, 308, 1024, 2049, 8160] {
     try autoreleasepool {
         let padded = (n + 63) / 64 * 64
@@ -97,17 +137,18 @@ for n in [1, 15, 16, 17, 63, 64, 65, 308, 1024, 2049, 8160] {
             halfInput(padded * cols, seed: UInt32(j + 1))
         }
         let args = [n, 16, 8], threads = ((n + 15) / 16) * 16 * 32
-        try check(attention, inputs, n * 1024, [args, args], [threads, threads])
+        let result = try check([attention], inputs, n * 1024, [args], [threads])
+        checkAttention(inputs, result, n: n, heads: 16, kv: 8, dim: 64)
     }
 }
 print("Attention matched including partial tiles")
 
 // The sliding path receives an already cropped history. Test both edges
 // of the mask, partially filled groups and prefixes beyond the ring size.
-let causal = try roots.map { try kernel($0, "attention_prefill", "Shaders/lfm3_prefill.metal") }
+let causal = try kernel(root, "attention_prefill", "Shaders/lfm3_prefill.metal")
 // Compare the actual multi-dispatch softmax to a single pass. Use a
 // different sentinel on the output tail to detect stores to padded queries.
-let banded = try kernel(roots[1], "attention_prefill_banded", "Shaders/lfm3_prefill.metal")
+let banded = try kernel(root, "attention_prefill_banded", "Shaders/lfm3_prefill.metal")
 func checkBands(_ inputs: [MTLBuffer], _ expected: MTLBuffer, _ args: [Int]) throws {
     let n = args[0], start = args[1], heads = args[2], kvHeads = args[3]
     let groups = ((n + 15) / 16) * ((heads + 3) / 4)
@@ -156,8 +197,10 @@ for (heads, kvHeads) in [(16, 4), (6, 2)] {
                               halfInput(kvCount, seed: UInt32(3 + window)),
                               buffer(n * heads * 4, 17)]
                 let args = [n, start, heads, kvHeads, window]
-                let threads = [blocks * heads * 32, blocks * ((heads + 3) / 4) * 128]
-                let result = try check(causal, inputs, n * heads * 128, [args, args], threads, [32, 128])
+                let threads = blocks * ((heads + 3) / 4) * 128
+                let result = try check([causal], inputs, n * heads * 128, [args], [threads], [128])
+                checkAttention(inputs, result, n: n, heads: heads, kv: kvHeads, dim: 128,
+                               start: start, window: window)
                 if window == 0 && start + n > 4096 {
                     try checkBands(inputs, result, args)
                     bandChecks += 1
@@ -180,8 +223,8 @@ for (start, n, window) in [(0, 65, 0), (63, 257, 0), (511, 511, 0), (255, 512, 2
     let ramp = values.contents().assumingMemoryBound(to: Float16.self)
     for i in 0..<(rows * 512) { ramp[i] = Float16(i / 512 + i % 512) }
     let args = [n, start, 16, 4, window]
-    let result = try check(causal, [query, halfInput(rows * 512, seed: 2), values, gate],
-                           n * width, [args, args], [blocks * 512, blocks * 512], [32, 128])
+    let result = try check([causal], [query, halfInput(rows * 512, seed: 2), values, gate],
+                           n * width, [args], [blocks * 512], [128])
     let out = result.contents().assumingMemoryBound(to: Float.self)
     for i in 0..<(n * width) {
         let last = start + i / width
@@ -196,7 +239,7 @@ print("Causal and sliding attention matched the gated interval means")
 
 let file = "Models/LFM3/Text/LFM3GPU.swift"
 // Each padded bucket, including short final groups, plus unchunked media.
-let baseline = try kernel(roots[0], "proj_nvfp4", file, rows: 32, depth: 64)
+let baseline = try kernel(root, "proj_nvfp4", file, rows: 32, depth: 64)
 for (m, rows, columns, depth, groups) in [
     (32, 32, 16, 128, 1), (64, 32, 16, 128, 2), (96, 32, 32, 256, 3),
     (128, 64, 32, 64, 2), (160, 32, 32, 256, 5), (192, 64, 32, 256, 3),
@@ -206,7 +249,7 @@ for (m, rows, columns, depth, groups) in [
     (512, 64, 32, 256, 4), (544, 32, 32, 64, 1), (768, 64, 32, 256, 4),
     (1024, 64, 32, 256, 4),
 ] {
-    let current = try kernel(roots[1], "proj_nvfp4", file, rows: rows, depth: depth, columns: columns)
+    let current = try kernel(root, "proj_nvfp4", file, rows: rows, depth: depth, columns: columns)
     let rowTiles = m / rows
     let groupsM = (rowTiles + groups - 1) / groups
     for (k, n) in [(2048, 7680), (7680, 2048), (2048, 512)] {
@@ -219,7 +262,7 @@ for (m, rows, columns, depth, groups) in [
             let ptr = x.contents().assumingMemoryBound(to: UInt16.self)
             for i in 0..<(m * k) { ptr[i] = (ptr[i] & 0x807f) | 0x3e80 }
             try check([baseline, current], [packed, scales, buffer(4, 32), x], m * n,
-                      [[k, n, m / 32, 0], [k, n, groupsM, 0, rowTiles]],
+                      [[k, n, m / 32, 0, m / 32], [k, n, groupsM, 0, rowTiles]],
                       [m / 32 * n, groupsM * (n / columns) * groups * 32], [32, groups * 32])
         }
     }

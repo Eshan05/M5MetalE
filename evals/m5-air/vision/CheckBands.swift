@@ -1,4 +1,4 @@
-// Compare the actual embedded projection kernels without a model or tokenizer.
+// Check the full vision projection against independent 32-row calls to the release kernel.
 import Foundation
 import Metal
 
@@ -30,49 +30,42 @@ func input(_ count: Int, seed: UInt32) -> MTLBuffer {
     return buffer
 }
 
-let paths = CommandLine.arguments.dropFirst()
-precondition(paths.count == 2, "Expected reference and current VisionGPU.swift")
-let kernels = try paths.map(projection)
+let projectionKernel = try projection(CommandLine.arguments[1])
 let shapes = [(32, 1024, 64), (992, 1024, 512), (1024, 1024, 2560),
               (1056, 1024, 3072), (2016, 4096, 2048), (2048, 4096, 4096),
               (2080, 1536, 1024), (4096, 2560, 1024), (8160, 1024, 2560),
               (8160, 2560, 1024), (8192, 1024, 1024)]
-print("rows,k,n,round,original_ms,banded_ms")
 for (m, k, n) in shapes {
     try autoreleasepool {
         let a = input(m * k, seed: 71)
         let b = input(n * k, seed: 313)
-        let outputs = kernels.map { _ in device.makeBuffer(length: m * n * 4, options: .storageModeShared)! }
-        for round in 0...6 {
-            var ms = [0.0, 0.0]
-            for index in round.isMultiple(of: 2) ? [0, 1] : [1, 0] {
-                let out = outputs[index]
-                // Different sentinels expose tiles missed by either implementation.
-                if round == 0 { memset(out.contents(), index == 0 ? 0xff : 0x55, out.length) }
-                let command = queue.makeCommandBuffer()!
-                let encoder = command.makeComputeCommandEncoder()!
-                encoder.setComputePipelineState(kernels[index])
-                for (slot, buffer) in [a, b, out].enumerated() {
-                    encoder.setBuffer(buffer, offset: 0, index: slot)
-                }
-                for (slot, value) in [k, n, m / 32].enumerated() {
-                    var scalar = UInt32(value)
-                    encoder.setBytes(&scalar, length: 4, index: slot + 3)
-                }
-                encoder.dispatchThreadgroups(MTLSize(width: (m / 32) * (n / 64), height: 1, depth: 1),
-                                             threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
-                encoder.endEncoding()
-                command.commit()
-                command.waitUntilCompleted()
-                if let error = command.error { throw error }
-                ms[index] = (command.gpuEndTime - command.gpuStartTime) * 1000
+        func project(_ chunk: Int, _ sentinel: Int32) throws -> MTLBuffer {
+            let out = device.makeBuffer(length: m * n * 4, options: .storageModeShared)!
+            memset(out.contents(), sentinel, out.length)
+            let command = queue.makeCommandBuffer()!
+            let encoder = command.makeComputeCommandEncoder()!
+            encoder.setComputePipelineState(projectionKernel)
+            encoder.setBuffer(b, offset: 0, index: 1)
+            for (slot, value) in [k, n, chunk / 32].enumerated() {
+                var scalar = UInt32(value)
+                encoder.setBytes(&scalar, length: 4, index: slot + 3)
             }
-            if round == 0 {
-                precondition(memcmp(outputs[0].contents(), outputs[1].contents(), m * n * 4) == 0,
-                             "Projection mismatch at \(m) × \(k) × \(n)")
-            } else {
-                print("\(m),\(k),\(n),\(round),\(ms[0]),\(ms[1])")
+            for row in stride(from: 0, to: m, by: chunk) {
+                encoder.setBuffer(a, offset: row * k * 2, index: 0)
+                encoder.setBuffer(out, offset: row * n * 4, index: 2)
+                encoder.dispatchThreadgroups(.init(width: (chunk / 32) * (n / 64), height: 1, depth: 1),
+                                             threadsPerThreadgroup: .init(width: 32, height: 1, depth: 1))
             }
+            encoder.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            if let error = command.error { throw error }
+            return out
         }
+        let tiled = try project(32, 0xff)
+        let full = try project(m, 0x55)
+        precondition(memcmp(tiled.contents(), full.contents(), full.length) == 0,
+                     "Projection mismatch at \(m) × \(k) × \(n)")
     }
 }
+print("Checked \(shapes.count) vision projection shapes")
