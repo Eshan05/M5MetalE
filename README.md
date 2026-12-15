@@ -102,11 +102,40 @@ MetalEngine started streaming **1.96 s sooner than MLX-VLM** and finished **2.80
 
 ## Quick start
 
-Use an Apple Silicon Mac with the Command Line Tools and Python 3.10+. The benchmarks used macOS 26.6 and Swift 6.3. If you already have `lfm3-omni:latest` in your Ollama store, skip the download.
+**Compatibility** · Apple Silicon (arm64) and Python 3.10+ on your PATH as `python3`. The full multimodal workflow was tested on an M5 MacBook Air running macOS 26.6. [Hardware and software requirements](docs/USAGE.md#compatibility)
+
+### Download the CLI
+
+From [GitHub Releases](https://github.com/Eshan05/M5MetalE/releases), download **MetalEngine-macos-arm64.tar.gz** and **MetalEngine-macos-arm64.tar.gz.sha256** into the same folder. The prebuilt CLI runs without Xcode, Command Line Tools or additional Python packages.
+
+> [!IMPORTANT]
+> The CLI is **unsigned for distribution**. It has an ad hoc signature only, with no Developer ID signature or Apple notarization. macOS may block it on first launch. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+In Terminal, open the download folder and verify the archive before extracting it.
+
+```sh
+shasum -a 256 -c MetalEngine-macos-arm64.tar.gz.sha256 &&
+  tar -xzf MetalEngine-macos-arm64.tar.gz &&
+  cd MetalEngine
+```
+
+<details>
+<summary>Build from source instead</summary>
+
+Install Apple’s Command Line Tools with `xcode-select --install` if needed. From the repository root, build the CLI worker with Swift (tested with Swift 6.3).
+
+```sh
+swift build -c release --product lfm3-check
+```
+
+</details>
+
+### Run LFM3 Omni
+
+The model weights are a separate download. If you already have `lfm3-omni:latest` in your local Ollama store, skip the first command. Once downloaded, the model runs without an Ollama server.
 
 ```sh
 ollama pull lfm3-omni:latest
-swift build -c release --product lfm3-check
 ./metal run "Explain how a GPU hides memory latency."
 ./metal chat
 ```

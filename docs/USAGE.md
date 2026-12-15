@@ -1,12 +1,21 @@
 # Using MetalEngine
 
-Start with the [build and checkpoint setup](../README.md#quick-start). Run examples from the checkout root unless a section says otherwise.
+Start with the [download or source build instructions](../README.md#quick-start). Run CLI examples from the extracted `MetalEngine` folder or the repository root. Swift examples, test fixtures and benchmark scripts require the source checkout.
 
 [Text commands](#text-commands) · [Local API](#local-text-api) · [OpenCode](#opencode-on-this-mac) · [Documents](#answer-questions-about-a-local-document) · [Media](#mixed-requests-and-sampled-video) · [Live transcription](#live-transcription) · [Speech](#speech-generation) · [Input checks](#optional-local-input-checks) · [Batching](#concurrent-decoding)
 
-## Text commands
+## Compatibility
 
-Tested on macOS 26.6 with Swift 6.3, Python 3 and an M5 with 10 GPU cores. Swift compiles the Metal shaders at runtime. Python handles terminal I/O and the loopback API using its standard library. The build uses Swift Package Manager and the Command Line Tools.
+| Component | Requirements |
+|---|---|
+| Mac | Apple Silicon (arm64). The full workflow was verified on an M5 MacBook Air with a 10-core GPU and macOS 26.6. Earlier chips and macOS versions have not been validated for all features. |
+| GPU features | The M5 TensorOps paths, including `--speak-gpu`, require Apple GPU family 10 and macOS 26 or later. |
+| Prebuilt CLI | Python 3.10+ available as `python3`. The launcher uses the standard library. The archive includes the Swift worker and Metal shaders. Keep the hidden `.build` directory and `agent` folder alongside `metal`. |
+| Source build | Apple’s Command Line Tools with Swift Package Manager (tested with Swift 6.3). Full Xcode is optional. |
+
+The release binary is ad hoc signed, without a Developer ID signature or Apple notarization. The SHA-256 check verifies the archive against the downloaded checksum. It does not verify the publisher’s identity.
+
+## Text commands
 
 The checkpoint must already be in the local Ollama store. If you need it, `ollama pull lfm3-omni:latest` is a separate download. The loader honors `OLLAMA_MODELS` and otherwise reads `~/.ollama/models`. The [benchmark manifest](../evals/long-context/manifest.json) pins the tested checkpoint by digest. A later `latest` tag may differ.
 
@@ -15,7 +24,7 @@ The checkpoint must already be in the local Ollama store. If you need it, `ollam
 - **Bench** prints JSON for one excluded warm-up followed by fresh prompt passes with resident weights. Use `--prompt` to change the input. Rates count intervals between streamed tokens, excluding prefill, first token and stop. Short replies can have no measurable interval. The terminal title shows running throughput and worker peak every 32 tokens during interactive generation on compatible terminals.
 - **Precision** defaults to the NVFP4 vocabulary projection and INT8 full-attention cache with FP32 sliding attention in all four commands. Add `--head bf16` to retain the checkpoint's original output projection. The NVFP4 body stays the same. Rounding can change answers. The extra quantized projection occupies memory alongside the tied embedding.
 
-`./metal` is local to this checkout. It leaves Apple's `metal` compiler, your PATH and OpenCode configuration alone. Rebuild after changing Swift or shader sources.
+`./metal` runs from its own folder. It leaves Apple's `metal` compiler, your PATH and OpenCode configuration alone. If you build from source, rebuild after changing Swift or shader sources.
 
 ### Experimental M5 options
 
@@ -138,7 +147,6 @@ See [agent usage, limits and tests](../agent/README.md).
 ## Answer questions about a local document
 
 ```sh
-swift build -c release
 echo '{"document":"The billing service uses settle_batch.","question":"Which method does the billing service use? Reply only with its name.","limit":64}' | .build/release/lfm3-check --documents
 ```
 
@@ -296,7 +304,7 @@ The encoder preserves overlapping STFT samples, convolution history, sliding att
 
 ## Speech generation
 
-Build with `swift build -c release`. The examples use the locally installed
+The examples use the locally installed
 `lfm3-omni:latest` checkpoint. The speech CLI accepts one English
 passage and refuses to overwrite an existing file. The optional final
 argument is the sampling seed.
