@@ -1,10 +1,8 @@
 # Replaying the M5 Air workloads
 
-The [original report](../README.md) spans multiple builds. [Rebuild its measurements](../repro/README.md#rebuild-the-historical-report) from the recorded inputs, or run the same workloads on the library in this checkout. The [December 14 rerun](../rerun-2026-12-14/) uses the second approach.
+[Run the full benchmark suite](../../benchmarks/) or use the clients below for individual workloads. The [release replay](../rerun-2026-12-14/) used the original clients with an updated library. The [archive guide](../repro/#rebuild-the-historical-report) covers the original measurements.
 
-The [early experiment tables](observations.md) also record rejected variants and quality failures across builds.
-
-## What survived
+## Source reconstruction
 
 [restore.py](restore.py) first reverses [adaptive admission and WAV validation](http-admission.patch), [live transcript verification](live-decode.patch), [incremental audio encoding](streaming-audio.patch), [batched INT8 attention](batch-attention.patch), [SwiGLU prefill fusion](prefill-swiglu.patch), [banded attention](banded-prefill.patch), [prefix cache helper visibility](prefix-cache.patch), [document field selection](document-lookup.patch), [grouped text prefill](long-prefill.patch) and the [M5 prefill schedule](prefill-schedule.patch), then reconstructs the [pre-tuning attention, convolution, projection and TensorOps sources](prefill.patch) in a temporary directory. For the three full library snapshots it also restores the [vision tower and image preprocessing](vision-order.patch) before applying the version-specific patch. The original file hashes verify the result. See the [projection check](../vision/README.md) for the current implementation.
 

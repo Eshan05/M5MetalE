@@ -1,16 +1,32 @@
-"""Recalculate the M5 Air tables offline from the bundled measurement extracts."""
+"""Recalculate the M5 Air tables offline from a regenerated or archived report directory."""
 from collections import defaultdict
 import csv
 import json
 import math
+import subprocess
 from pathlib import Path
 from statistics import harmonic_mean, mean, median
 
 HERE = Path(__file__).resolve().parent
+REVISION = "b942557a59806256f9ea1a4a624ca116a84a4680"
+
+
+def extract(name):
+    if HERE is not None:
+        return (HERE / name).read_text()
+    # Read the complete pre-cleanup snapshot without checking it out.
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"{REVISION}:evals/m5-air/{name}"],
+            cwd=Path(__file__).resolve().parent, text=True, stderr=subprocess.PIPE,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"Cannot read {name} at {REVISION[:7]}. "
+                         "Use a clone with that revision or supply the output directory of repro/rebuild.py.") from exc
 
 
 def rows(name):
-    return list(map(json.loads, (HERE / (name + ".jsonl")).read_text().splitlines()))
+    return list(map(json.loads, extract(name + ".jsonl").splitlines()))
 
 
 def percentile(values, p=.95):
@@ -52,14 +68,12 @@ def text():
         if len(r["generated"]) == 128:
             print(r["name"], "%.2f tok/s, %.2f ms p95" % (r["decodeRate"], r["p95TokenMS"]))
     for name in ("metal", "ollama", "prepared", "fused", "four", "four-retry", "unpack", "unpack-nominal"):
-        f = HERE / (name + "-endurance.json")
-        if f.exists():
-            e = json.loads(f.read_text())
-            print("Endurance", name, "%.2f tok/s, %.2f wall, %.2f ms p95, %.2f to %.2f tok/s" %
-                  (e["rate"], e["wallRate"], e["p95ms"], e["60"]["first"], e["60"]["last"]))
-            rates = [m["rate"] for m in e["minutes"]]
-            print("  Slowest minute %.2f tok/s, %d/%d minutes at 100+ tok/s" %
-                  (min(rates), sum(r >= 100 for r in rates), len(rates)))
+        e = json.loads(extract(name + "-endurance.json"))
+        print("Endurance", name, "%.2f tok/s, %.2f wall, %.2f ms p95, %.2f to %.2f tok/s" %
+              (e["rate"], e["wallRate"], e["p95ms"], e["60"]["first"], e["60"]["last"]))
+        rates = [m["rate"] for m in e["minutes"]]
+        print("  Slowest minute %.2f tok/s, %d/%d minutes at 100+ tok/s" %
+              (min(rates), sum(r >= 100 for r in rates), len(rates)))
 
 
 def http():
@@ -121,8 +135,7 @@ def parallel():
 
 
 def partial_batch():
-    with (HERE / "sweep/partial-batch.csv").open() as stream:
-        records = list(csv.DictReader(stream))
+    records = list(csv.DictReader(extract("sweep/partial-batch.csv").splitlines()))
     for name, expected in (("burst", 8), ("mixed", 8), ("partial", 8), ("partialQ", 8),
                            ("width2", 20), ("width3", 20)):
         selected = [r for r in records if r["run"] in (name, name + "b")]
@@ -153,6 +166,11 @@ def speech():
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, nargs="?",
+                        help="Rebuilt report directory (defaults to Git revision b942557)")
+    HERE = parser.parse_args().directory
     text()
     http()
     media()

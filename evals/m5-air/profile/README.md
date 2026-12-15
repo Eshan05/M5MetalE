@@ -27,7 +27,7 @@ The [Metal timestamp probe](https://developer.apple.com/documentation/metal/samp
 
 ## 32K profile after fusion under load
 
-A [second profile](fused-32k.jsonl) on December 13 used the fused build after the endurance and dispatch experiments. It used the same 32,640-token fiction prompt. The machine reported fair thermal state after all 18 measured replies. This separate profile describes where GPU time went. The device state varied even with the same thermal label.
+A [second profile](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/profile/fused-32k.jsonl) on December 13 used the fused build after the endurance and dispatch experiments. It used the same 32,640-token fiction prompt. The machine reported fair thermal state after all 18 measured replies. This separate profile describes where GPU time went. The device state varied even with the same thermal label.
 
 The repository probe ran one warmup per mode then six measured rounds, rotating order every two rounds and reversing every second round. All 128 predictions per reply matched the saved digest. The scorer validated 6,732 measured timestamps and coverage of all 25 slots. The uninstrumented mode averaged 79.96 tok/s and 12.16 GPU ms/token. Whole-layer estimates summed to 13.47 ms versus 13.35 measured. Split estimates summed to 12.76 ms versus 12.62 measured. Use the split sum as the denominator for the following shares.
 
@@ -38,24 +38,16 @@ The repository probe ran one warmup per mode then six measured rounds, rotating 
 | Vocabulary projection | 1.27 | 10.0% |
 | Other projections, normalization and remaining operations | 2.80 | 21.9% |
 
-The final ten minutes of the [uninstrumented endurance test](../fused-endurance.json) had a higher GPU cost of 14.40 ms/token. Stage measurements were collected later and cannot reconstruct individual minutes. To inspect the archived means from this directory, run
+To inspect the archived means from this directory, run
 `python3 -B -c 'import json, score; score.report(list(map(json.loads, open("fused-32k.jsonl"))))'`.
 
-## Prior experiments and goals
+### Bandwidth control
 
-- **Long context.** At 91.45 tok/s, reaching 100 requires saving 0.94 ms/token. Halving full-attention time would save an estimated 0.97 ms if everything else held. Sweep the split count in the existing grouped INT8 attention kernel, checking reduction cost, output IDs and memory at intermediate lengths too.
-- **Sustained speed.** The separate [15-minute run](../prepared-endurance.json) averaged 77.23 tok/s and 12.64 GPU ms/token. At the same non-GPU time, the GPU budget is 9.69 ms/token for 100 tok/s. At the same 7.09 W device GPU estimate, the energy budget is about 71 mJ/token, down from 91.9. Repeat stage sampling hot before extrapolating from the short runs. Investigate feed-forward memory traffic and adjacent normalization passes. Keep the original precision as the control.
-- **Bandwidth.** A 256 MiB checksum read measured 122.9 GB/s median useful throughput over nine large probes. Packed feed-forward bytes divided by measured time give about 122 GB/s of logical throughput. Device-wide read histograms underestimated the synthetic read and include unrelated activity. These comparisons cannot establish physical DRAM saturation, cache misses or occupancy.
-
-## Other workload checks
-
-Four simultaneous replies of 128 tokens each yielded 321.4 aggregate tok/s with an NVFP4 head and 269.9 with BF16. With lengths 64, 96, 128 and 160, the rates were 237.9 and 199.4. Six measured bursts per configuration across two reversed blocks used the live batch driver with FP32 cache. In the uneven NVFP4 run, steps with four active rows delivered 331.5 tok/s and steps with one delivered 94.5, excluding prefill. Check queue refill and latency independently of four-row kernel performance.
-
-Two passes in opposite order through six BF16 media examples produced repeatable IDs. On the same spoken invoice, preparation took 947 of 1,733 ms for PNG and 906 of 1,690 ms for JPEG. Both gave $324.00. The OCR case returned 4567 instead of 7352 twice. The process reached a cumulative 2.59 GB peak. These small checks don't establish p95, an Ollama comparison or universal memory savings.
+A 256 MiB checksum read measured 122.9 GB/s median useful throughput over nine probes. Packed feed-forward bytes divided by measured time give about 122 GB/s of logical throughput. Device-wide read histograms underestimated the synthetic read and include unrelated activity. These comparisons cannot establish physical DRAM saturation, cache misses or occupancy.
 
 ## Replay the decode profile
 
-The [72 compact rows](rows.jsonl) hold seconds for wall and GPU times, MB for cumulative process peak and milliseconds for stage estimates. Run from the repository root. The first command reads the archive only. Replay requires the pinned local checkpoint and M5 Metal timestamp counters. It patches a temporary copy of the library, builds it with Command Line Tools and discards the build. Pick a new output directory in an existing parent. Pass `--smoke` to both replay and scoring for just one 4K case and one measured round.
+The [72 compact rows](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/profile/rows.jsonl) hold seconds for wall and GPU times, MB for cumulative process peak and milliseconds for stage estimates. Run from the repository root. The first command reads the archive only. Replay requires the pinned local checkpoint and M5 Metal timestamp counters. It patches a temporary copy of the library, builds it with Command Line Tools and discards the build. Pick a new output directory in an existing parent. Pass `--smoke` to both replay and scoring for just one 4K case and one measured round.
 
 ```sh
 python3 -B evals/m5-air/profile/score.py

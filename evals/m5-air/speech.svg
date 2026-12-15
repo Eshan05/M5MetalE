@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 128" role="img" aria-labelledby="title desc">
-<title id="title">First playable audio · milliseconds ↓</title><desc id="desc">Time to the first playable audio chunk across 24 matched pairs.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" role="img" aria-labelledby="title desc">
+<title id="title">First playable audio · milliseconds ↓</title><desc id="desc">Latency from request to the first playable audio chunk.</desc>
 <style>
 text { font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #293342 }
 .bold { font-weight: 650 }
@@ -20,13 +20,14 @@ text { font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums; fil
 <rect x="411" y="11" width="12" height="10" rx="2" class="teal" fill="currentColor"/><text x="430" y="21" class="bold" text-anchor="start">MetalEngine</text>
 <rect x="548" y="11" width="12" height="10" rx="2" class="amber" fill="currentColor"/><text x="567" y="21" class="bold" text-anchor="start">Ollama</text>
 <text x="8" y="61" class="" text-anchor="start">Median</text>
-<rect x="155" y="42" width="155.00" height="11" rx="2" class="teal" fill="currentColor"/>
-<text x="623" y="53" class="bold" text-anchor="end">53</text>
-<rect x="155" y="59" width="215.46" height="11" rx="2" class="amber" fill="currentColor"/>
-<text x="623" y="70" class="bold" text-anchor="end">74</text>
+<rect x="155" y="42" width="117.54" height="11" rx="2" class="teal" fill="currentColor"/>
+<text x="623" y="53" class="bold" text-anchor="end">74.5</text>
+<rect x="155" y="59" width="217.86" height="11" rx="2" class="amber" fill="currentColor"/>
+<text x="623" y="70" class="bold" text-anchor="end">138.2</text>
 <text x="8" y="105" class="" text-anchor="start">95th percentile</text>
-<rect x="155" y="86" width="208.42" height="11" rx="2" class="teal" fill="currentColor"/>
-<text x="623" y="97" class="bold" text-anchor="end">71</text>
-<rect x="155" y="103" width="368.35" height="11" rx="2" class="amber" fill="currentColor"/>
-<text x="623" y="114" class="bold" text-anchor="end">126</text>
+<rect x="155" y="86" width="145.81" height="11" rx="2" class="teal" fill="currentColor"/>
+<text x="623" y="97" class="bold" text-anchor="end">92.5</text>
+<rect x="155" y="103" width="376.75" height="11" rx="2" class="amber" fill="currentColor"/>
+<text x="623" y="114" class="bold" text-anchor="end">238.9</text>
+<text x="8" y="148" class="note" text-anchor="start">12 paired prompts · Nearest-rank p95 is the longest wait in this sample.</text>
 </svg>

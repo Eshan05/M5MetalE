@@ -4,8 +4,8 @@ Run commands from the repository root. Choose the smallest check that answers yo
 
 | Question | Command or input |
 |---|---|
-| What do the checked-in samples show? | `python3 -B evals/m5-air/report.py` works offline with the checkout alone. |
-| Can the original runs regenerate those samples? | Use the verified runs archive and the original model store below. |
+| Do the current charts and tables match their data? | [Run the offline checks](../README.md#verify-the-published-results). |
+| Can I reconstruct the historical report? | Use the verified runs archive and the original model store below. |
 | How does this revision perform? | Collect fresh samples in a new directory. Keep them separate from historical measurements. |
 
 ## Environment
@@ -23,17 +23,25 @@ out=$(mktemp -d "$HOME/Dump/Scratch/metal-check.XXXXXXXX")
 archive="$HOME/Dev/Data/MetalEngine/m5-air-202612/runs.zip"
 ~~~
 
-With a populated uv cache, add --offline to the first two commands. The usual reference checks are below. Use a fresh checkout for the last three commands because they write ignored arrays under ref/.
+With a populated uv cache, add --offline to the first two commands. The usual reference checks are below. Use a fresh checkout for the last three commands because they write ignored arrays under evals/reference/.
 
 ~~~sh
 zsh evals/multimodal/run.zsh "$out/mm"
 swift evals/multimodal/video.swift "$out/native-video"
-.venv-ref/bin/python -B ref/preprocess_reference.py
-.venv-ref/bin/python -B ref/vision_reference.py 14 22 ref/image_test_patches.bin ref/vision_mlx_1422.npy
-.venv-ref/bin/python -B ref/image_logits_reference.py
+.venv-ref/bin/python -B evals/reference/preprocess_reference.py
+.venv-ref/bin/python -B evals/reference/vision_reference.py 14 22 evals/reference/image_test_patches.bin evals/reference/vision_mlx_1422.npy
+.venv-ref/bin/python -B evals/reference/image_logits_reference.py
 ~~~
 
 ## Rebuild the historical report
+
+To rescore the [original extracts](https://github.com/Eshan05/M5MetalE/tree/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air) offline, use a clone containing commit `b942557`. This reads the data without switching branches or replacing local files.
+
+~~~sh
+python3 -B evals/m5-air/report.py
+~~~
+
+To rebuild the same report from raw measurements, use the environment above and the archive below.
 
 The private December 2026 archive lives under ~/Dev/Data/MetalEngine/m5-air-202612 on the measurement machine. On another Mac, obtain the original runs.zip from the archive owner and set the archive variable to that copy. No public download is configured. Archive [checksums and sizes](archives.json) travel with this release.
 
@@ -42,7 +50,7 @@ python3 -B "$r/rebuild.py" "$archive" "$out/replay"
 cat "$out/replay/report.txt"
 ~~~
 
-The command rejects changed archives, existing destinations and checkpoint mismatches. It checks all [fixture digests](fixtures.json), regrades both engines' raw quality responses, reconstructs 11 JSONL extracts and the partial-batch CSV, then scores eight endurance runs. It compares all stored summary fields, allowing additional metrics from newer scorers. Both the fused and four-row charts must match byte for byte. It runs the report against the regenerated data and requires identical printed output. Leave Python assertions enabled.
+The command verifies the archive, checkpoint and [fixture digests](fixtures.json) before regrading both engines’ answers. It reconstructs ten JSONL extracts, the partial-batch CSV, eight endurance summaries and two charts. Active reference files are checked directly. [SHA-256 checksums](report-sha256.json) pin the retired outputs and the printed report to a verified replay at `b942557`. Three early endurance summaries gained additional fields in that replay. Their original fields matched. Leave Python assertions enabled.
 
 | Published evidence | Source in runs.zip | Processing |
 |---|---|---|

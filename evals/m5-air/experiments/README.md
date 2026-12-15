@@ -22,7 +22,7 @@ The script prints the new Scratch directory and leaves all trial data there. Eac
 
 ### 1. Direct INT8 attention
 
-[Probe](Direct.swift) · [162 samples](direct.csv)
+[Probe](Direct.swift) · [162 samples](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/direct.csv)
 
 The current kernel already uses online softmax. Arm 0 expands a band of up to 4,096 rows once, carries the FP32 state between dispatches and includes both unpack kernels in the timer. Arms 1 and 2 use two and one SIMD groups respectively. They stage a 64 × 128 tile from the same paged INT8 layout directly into threadgroup memory, reusing the 16 KiB tile first for K and then for V. Both preserve the 16-query tile and original accumulation order.
 
@@ -30,7 +30,7 @@ All final FP32 output bytes matched at six shapes, including a partial final pag
 
 ### 2. Admission while streaming
 
-[Probe](Admission.swift) · [12 trials](admission.csv)
+[Probe](Admission.swift) · [12 trials](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/admission.csv)
 
 A 64-token session emits one token before another request brings 4,608 tokens. Suppress the usual control IDs and disable early termination to compare exactly 32 and 16 predictions. The control uses ContinuousBatch. The prototype calls the same model methods with two independent INT8 sessions, advancing the first once after each admission chunk and sharing decode thereafter. It computes a prediction even at intermediate chunk boundaries. All trials matched the concatenated reply-ID digest. Four measured rounds reverse order after an excluded warmup.
 
@@ -44,7 +44,7 @@ The 512-token option is the best compromise here. Test variable arrivals, cancel
 
 ### 3. Reuse visual features
 
-[Probe](reuse.patch) · [Runner](media.py) · [Results](reuse.csv)
+[Probe](reuse.patch) · [Runner](media.py) · [Results](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/reuse.csv)
 
 One private test worker caches up to 16 visual feature entries with a combined 16 MiB FP32 payload limit. The probe uses SHA-256 over the source image bytes or the ordered, resized RGB frame pair plus dimensions, with separate type tags. It recomputes sound, timestamps, text and answer state for every request. Cache contents never go to disk. The worker uses the native media defaults. Trial zero warms both paths. Four subsequent paired questions alternate order and wording. Digests cover IDs, input lengths, video metadata and sample times. A file replacement at the same path was checked against a fresh encode.
 
@@ -60,19 +60,19 @@ The feature budget excludes indexing, model state and other process memory. The 
 
 ### 4. Overlap video processing
 
-[Probe](overlap.patch) · [Short movies](overlap.csv) · [Longer movie](long.csv) · [Fixture construction](LongMovie.swift)
+[Probe](overlap.patch) · [Short movies](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/overlap.csv) · [Longer movie](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/long.csv) · [Fixture construction](LongMovie.swift)
 
 The hardware decoder publishes each ready pair in presentation order to a single vision consumer. This isolated prototype reopens the clip on its producer task. It retains the frame map, uses an unbounded stream on finite fixtures and does not implement the software fallback. No feature cache is used. The same media runner checked output digests, including the repeated last frame on an odd sample count. Four measured pairs per clip followed warmup. Median first ID fell from 267 to 256 ms and 266 to 252 ms for the short movies. On a 20-second repetition of the four-second clip, preparation fell from 503 to 424 ms and first ID from 986 to 909 ms. A bounded queue, cancellation and more codecs and resolutions remain to be tested.
 
 ### 5. Batched decode projections
 
-[Probe](Batch.swift) · [216 GPU samples](batch.csv)
+[Probe](Batch.swift) · [216 GPU samples](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/batch.csv)
 
 One sweep covers the gate/up and down projections of all 24 checkpoint layers with seeded per-layer activations. All intermediate and final FP32 outputs matched byte for byte. For each of two, three and four active rows, six configurations ran in 12 rotated and reversed rounds after warmup. The control uses 128 threads and two down-projection rows per SIMD group. At width four it was fastest at 5.95 ms. The largest improvement at smaller widths was 0.36%. Keep the current selection. This screen does not measure whole-engine throughput or settle the 400 tok/s goal.
 
 ### 6. Memory-efficient speculative verification
 
-[Compact variant](compact.patch) · [Six rounds per case](spec.csv) · [Linked variant](chain.patch) · [Four more rounds](chain.csv) · [Scorer](summarize.py)
+[Compact variant](compact.patch) · [Six rounds per case](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/spec.csv) · [Linked variant](chain.patch) · [Four more rounds](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/chain.csv) · [Scorer](summarize.py)
 
 The original [same-model verifier](../speculation/) keeps six old convolution rows plus four tentative rows per layer. Both new variants read the old history in place. They stage just the four new rows, then shift history by the number actually consumed and append those accepted inputs. Across ten layers the FP32 staging payload drops from 800 KiB to 320 KiB. This is an allocation calculation. The trial process holds multiple variants, so its peak cannot isolate the change.
 

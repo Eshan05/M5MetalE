@@ -33,6 +33,6 @@ The [adapter](adapter.patch) instruments the prepared single-stream loop in a di
 
 ## Reproduce
 
-[Measurements](submit.csv) · [Scorer](score.py) · [Replay](replay.sh)
+[Measurements](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/submit/submit.csv) · [Scorer](score.py) · [Replay](replay.sh)
 
 From checkout root, use `python3 -B evals/m5-air/second-pass/submit/score.py` for archived validation. Use `bash evals/m5-air/second-pass/submit/replay.sh` to run on the M5 with the local checkpoint. The full benchmark suite runs this probe and tracks its timings alongside the other experiments.

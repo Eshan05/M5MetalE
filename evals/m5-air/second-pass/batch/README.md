@@ -19,11 +19,11 @@ Aggregate rates are medians of individual runs. Gain is the median of each adjac
 | 113, 251, 1017, 2049 repeated | 277.41 → 283.22 | +2.03% | 11/12 | 16.87 → 16.44 | Fair |
 | 32640, 4096, 8192, 1023 | 207.89 → 218.14 | +5.61% | 8/8 | 22.20 → 19.95 | Fair |
 
-[Combined path](combo.jsonl) uses 48 steps. The [repeat](repeat.jsonl) uses 64 after the p95 increase in the second row. The [long run](long.jsonl) uses 128 and fills one cache exactly to 32,768. The [earlier full-attention-only screen](full.jsonl) won 48/48 pairs, gaining 2.34–3.61% at nominal thermal state. Each screen has its own controls. Temperature and GPU clocks can vary between screens, so these runs do not isolate the incremental effect of adding sliding attention.
+[Combined path](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/batch/combo.jsonl) uses 48 steps. The [repeat](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/batch/repeat.jsonl) uses 64 after the p95 increase in the second row. The [long run](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/batch/long.jsonl) uses 128 and fills one cache exactly to 32,768. The [earlier full-attention-only screen](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/batch/full.jsonl) won 48/48 pairs, gaining 2.34–3.61% at nominal thermal state. Each screen has its own controls. Temperature and GPU clocks can vary between screens, so these runs do not isolate the incremental effect of adding sliding attention.
 
 ## Scheduler including prompt admission
 
-[Burst.swift](Burst.swift) times submission through completion with normal stop IDs. Every control and candidate produced the same sequence for each request. Eight pairs per workload, fair thermal state. [Raw events](burst.jsonl) include first emissions and row counts.
+[Burst.swift](Burst.swift) times submission through completion with normal stop IDs. Every control and candidate produced the same sequence for each request. Eight pairs per workload, fair thermal state. [Raw events](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/batch/burst.jsonl) include first emissions and row counts.
 
 | Workload | Control → batched tok/s | Paired gain | Wins | Per-request p95 gap in ms, in submission order |
 |---|---:|---:|---:|---|

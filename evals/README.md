@@ -1,5 +1,9 @@
 # Evaluation splits
 
+[Benchmark and evaluation inventory](INVENTORY.tsv) · [Run the M5 suite](benchmarks/) · [Recover older measurements](benchmarks/#recovering-measurements)
+
+The inventory indexes recoverable suites, controls and experiments by purpose. A row can cover many configurations. Entries prefixed with `b942557:` refer to Git history. Earlier ad hoc trials may have no retained runner.
+
 [Run the M5 benchmark suite](benchmarks/) for hardware measurements, the two external engines and comparisons with previous snapshots.
 
 Use one split per run and report each separately.
@@ -29,7 +33,7 @@ python3 -B evals/check.py regression evals/regression/linked-documents.json "$ou
 python3 -B evals/check.py regression evals/regression/context.json "$out/context"
 ```
 
-The eight original document cases include a check that a removed feature returns `UNKNOWN` even when an earlier version names it. The [12 linked-record checks](regression/linked-documents.json) cover conflicting and missing records, type-specific numeric references, swapped times, case, leading zeros and Unicode. The [40 development controls](m5-air/attention/README.md#answer-checks) also vary where the evidence appears. An exit of 1 with a score means one or more answers failed. No score means the evaluation is incomplete. Keep failed and incomplete runs. Never replace their output directories. The context plan builds its own release benchmark, runs one reply per archived prompt and can take several minutes. See [setup and scoring](long-context/README.md). The checkpoint must match the recorded manifest and tokenizer.
+The eight original document cases include a check that a removed feature returns `UNKNOWN` even when an earlier version names it. The [12 linked-record checks](regression/linked-documents.json) cover conflicting and missing records, type-specific numeric references, swapped times, case, leading zeros and Unicode. The [40 development controls](m5-air/attention/README.md#earlier-grouped-prefill-answer-checks) also vary where the evidence appears. An exit of 1 with a score means one or more answers failed. No score means the evaluation is incomplete. Keep failed and incomplete runs. Never replace their output directories. The context plan builds its own release benchmark, runs one reply per archived prompt and can take several minutes. See [setup and scoring](long-context/README.md). The checkpoint must match the recorded manifest and tokenizer.
 
 For a new suite, invoke `python3 -B evals/check.py development PLAN.json NEW_OUTPUT` or use `holdout` once with a separately prepared, untouched suite. Have the evaluator choose the family before looking at answers. Use the same family for related prompts, seed changes, rewritten versions of the same task, crops, alternate encodings, clips from the same recording or duplicates in different orders. Do not split siblings across development and holdout. Plan paths are relative to the original manifest.
 

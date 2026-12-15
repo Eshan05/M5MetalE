@@ -40,7 +40,7 @@ python3 -B evals/multimodal/listen.py
 python3 -B evals/multimodal/listen_latency.py "$work/.build/release/baseline" .build/release/lfm3-check --rounds 2 > "$work/trials.jsonl"
 ~~~
 
-The [synthetic name results](listen-names.jsonl) cover nine names spoken by two voices. All 18 final sentences matched the normalized references. To repeat the test, run the following with the Aman and Samantha voices already installed. The generated WAVs are in the specified new directory. A name must match a contiguous sequence of whole words, ignoring case and punctuation. These are complete-file inputs for final accuracy only.
+The [synthetic name results](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/multimodal/listen-names.jsonl) cover nine names spoken by two voices. All 18 final sentences matched the normalized references. To repeat the test, run the following with the Aman and Samantha voices already installed. The generated WAVs are in the specified new directory. A name must match a contiguous sequence of whole words, ignoring case and punctuation. These are complete-file inputs for final accuracy only.
 
 ~~~sh
 python3 -B evals/multimodal/listen_names.py "$work/names" > "$work/names.jsonl"
@@ -57,4 +57,4 @@ python3 -B evals/multimodal/listen_names.py "$out/names" --apple "$out/apple" > 
 python3 -B evals/multimodal/listen_latency.py .build/release/lfm3-check --apple "$out/apple" --rounds 2 > "$out/latency.jsonl"
 ~~~
 
-The [Apple control transcripts](listen-apple-names.jsonl) and [MetalEngine transcripts](listen-names.jsonl) cover the same 18 synthetic readings. MetalEngine matched 18 names, SpeechTranscriber matched 14 and DictationTranscriber matched 11. These scores describe this small development set with different locale settings. For timing, each arm runs in a fresh process with the same 20 ms packets. The order reverses across trials. Missing words have null delays. Check final accuracy before comparing delays. A control transcription error is recorded, while a failed process or a MetalEngine reference mismatch fails the command.
+The [Apple control transcripts](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/multimodal/listen-apple-names.jsonl) and [MetalEngine transcripts](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/multimodal/listen-names.jsonl) cover the same 18 synthetic readings. MetalEngine matched 18 names, SpeechTranscriber matched 14 and DictationTranscriber matched 11. These scores describe this small development set with different locale settings. For timing, each arm runs in a fresh process with the same 20 ms packets. The order reverses across trials. Missing words have null delays. Check final accuracy before comparing delays. A control transcription error is recorded, while a failed process or a MetalEngine reference mismatch fails the command.

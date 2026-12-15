@@ -12,6 +12,9 @@ swift --version
 python3 --version
 swift build -c release -j 3
 bin=$(swift build -c release --show-bin-path)
+if [[ -n ${METAL_RELEASE_MANIFEST:-} ]]; then
+    python3 -B evals/benchmarks/artifacts.py "$bin" "$METAL_RELEASE_MANIFEST"
+fi
 for exe in lfm3-check metal-engine; do
     test -x "$bin/$exe"
     lipo "$bin/$exe" -verify_arch arm64
@@ -63,6 +66,7 @@ worker="$cli/.build/release/lfm3-check"
 resources="$cli/.build/release/$bundle"
 if [[ -d "$resources/Contents/Resources" ]]; then resources="$resources/Contents/Resources"; fi
 diff -r Sources/MetalEngine/Shaders "$resources/Shaders"
+cmp "$bin/lfm3-check" "$worker"
 codesign --verify --strict "$worker"
 otool -P "$worker" | grep 'NSMicrophoneUsageDescription'
 "$cli/metal" --help >/dev/null

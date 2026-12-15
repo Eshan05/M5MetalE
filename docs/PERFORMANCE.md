@@ -1,10 +1,44 @@
-# M5 Air performance notes
+# M5 Air performance
 
-The [project overview](../README.md#results-on-the-m5-air) uses the [December 14 benchmark suite](../evals/m5-air/rerun-2026-12-14/) for Ollama comparisons and a separate [text benchmark](#text-generation-against-mlx-vlm) for MLX-VLM.
+[Published comparisons](../README.md#results-on-the-m5-air) · [Recorded workloads](../evals/m5-air/) · [Run the suite](../evals/benchmarks/)
 
-[Rebuild the published report or collect new measurements](../evals/m5-air/repro/) with the pinned environment, benchmark inputs and archive checksums.
+## Single-pass comparison
 
-The comparison uses the same local LFM3 Omni checkpoint and Ollama 0.40.19. Each row names its own workload. The measurements span several revisions. The CLI, streaming API and seven-case replay predate the normalization and grouped-attention changes below. Endurance results identify the layout tested. See the [sample records, commands and timing boundaries](../evals/m5-air/README.md).
+The lead table, decode and energy charts, media comparison and answer scores in the [README](../README.md) use [278 measurements](../evals/m5-air/observations.csv) from one packaged worker with [recorded hashes](../evals/m5-air/observations.json). The main matrix has 134 observations. Another 144 cover [48 external prompts](../evals/benchmarks/#diagnostic-coverage). Each engine received one timed request per supported case after warmup. The machine was on AC during the comparison. Engine order was fixed. These observations describe a single pass and do not estimate run-to-run variability.
+
+- **Text.** The eight code prompts use 128 output tokens. MetalEngine uses the NVFP4 head with INT8 full-attention cache. MLX-VLM uses its converted checkpoint with a BF16 head and cache. The chart uses decode rates from the engine adapters. Complete response time includes prompt processing. The 2K case ran with the shorter prompts and the other seven lengths ran with a 32K context.
+- **Media.** The image mean includes shapes1024, screen-highlight, ocr768 and earth-nasa. All three engines passed three of those four and both spoken variants, mixed-amount and spoken-jpeg. The mean includes the failed answer. Each memory figure is the highest worker lifetime physical footprint observed during these six requests. Other media inputs can produce larger peaks.
+- **Energy.** Device-wide GPU, DRAM and CPU estimates come from [IOReport](../evals/m5-air/repro/counters.py). The text denominator is 384 tokens across text-code, text-explain and review-2049. Media totals are averaged over requests, including misses. Other processes contribute to the counters.
+- **Quality.** The external panel uses local scoring. Swift compilation overlapped part of the external long-context panel. Use that panel for answer checks only. All prompts, audio, images and generated answers stay outside Git.
+
+### Additional measurements
+
+The [client results](../evals/m5-air/details.json) include the packaged HTTP queue, serial HTTP, admission, prefix cache, live transcription and OpenCode checks. The native batch and synthesis clients link against the engine library and have their own executable hashes. Four-client HTTP throughput includes prompt processing. The separate native batch chart shows one burst per engine and configuration. Each pair of cache trials checks the generated events for equality.
+
+The speech client drops the warmup and compares the first playable chunk on twelve prompts per engine. The 95th percentile uses nearest rank. Synthesis speed divides total audio duration by elapsed synthesis time. The endurance chart combines three earlier 15-minute sessions, independently of the single-pass results.
+
+## Repeated benchmarks
+
+The results below describe earlier builds. [Concurrency](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/batch.svg) · [Media](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/media.svg) · [Speech](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/speech.svg) · [Sustained decode](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/four-row-replays.svg)
+
+The [release replay](../evals/m5-air/rerun-2026-12-14/) compares MetalEngine and Ollama 0.40.19 on the same LFM3 Omni checkpoint. The MLX-VLM tests below use separate clients and precision settings. All results are specific to the workload and build measured.
+
+## Decode speed by context length
+
+The [README chart](../evals/m5-air/overview.svg) plots one observation per input length from the single pass above. The earlier repeated sweep below reports the median of three trials per length. The percentage compares MetalEngine with the faster of the two other engines at 32,585 tokens. It uses unrounded rates. [All 72 measurements](../evals/m5-air/context.csv) include the actual input count, output count, decode rate and a SHA-256 digest of the answer.
+
+- **Workload.** One active request at a time. The [runner](../evals/benchmarks/context_curve.py) varies the length of the same [code review](#prompts) and requires 128 generated tokens from every engine. The 2K and 32K labels represent 2,049 and 32,585 input tokens. This measures generation speed after prefill. It does not grade the answers.
+- **Order.** Each round starts three fresh workers, one at a time, rotating which engine runs first. All engines see the same order within a round. Lengths ascend in the first round, descend in the second, then start at 4K and wrap around in the third. A separate compass question runs before each timed request. Ollama can still reuse earlier prompt prefixes.
+- **Timers.** The [comparison adapters](../evals/benchmarks/compare.py) use MetalEngine’s CLI token stream, Ollama’s reported `eval_count / eval_duration` and MLX-VLM’s `generate_step` yields. The CLI and MLX-VLM divide 127 intervals by first-to-last token time. Engine-specific timers can differ, particularly for near ties.
+- **Setup.** The 24 GB M5 MacBook Air ran on battery with Low Power Mode off, macOS 26.6, MetalEngine [runtime b942557](https://github.com/Eshan05/M5MetalE/tree/b942557a59806256f9ea1a4a624ca116a84a4680/Sources), Ollama 0.40.19 and MLX-VLM 0.8.4 on MLX 0.32.5. MetalEngine used its NVFP4 head and INT8 full-attention cache. Ollama used its installed LFM3 Omni checkpoint and a 32,768-token context. MLX-VLM used the pinned conversion with its native BF16 head and cache.
+
+With the [benchmark environment](../evals/benchmarks/#provision-a-dedicated-runner) ready, run from the checkout root. The full M5 job also records these 24 medians for regression comparisons.
+
+~~~sh
+swift build -c release
+out=$(mktemp -d "$HOME/Dump/Scratch/metal-context.XXXXXXXX")
+python3 -B evals/benchmarks/context_curve.py "$out/run"
+~~~
 
 ## Text generation against MLX-VLM
 
@@ -40,13 +74,11 @@ Explain the control flow, enumerate at least eight edge cases and give detailed 
 
 ## Streaming text over localhost
 
-**104.4 vs 75.6 delivered tokens/s** including prompt processing, first text and HTTP delivery. MetalEngine finished all eight paired requests sooner. Both servers used the same client, four prompts in both orders, matching token counts and 128 output tokens per request.
-
-This is **38.2% higher delivered throughput** with the native NVFP4 head versus Ollama defaults. All eight pairs differed in wording, and every reply hit its length cap. This measures speed at a fixed output budget. It cannot establish task completion or answer quality. [Driver and per-request data](../evals/m5-air/README.md#same-client-over-http)
+The [serial server comparison](../evals/m5-air/README.md#same-client-over-http) timed four prompts in both orders. Each engine delivered 1,024 tokens across eight requests. Dividing by the total wall time, including prompt processing and HTTP delivery, gives **111.6 tok/s for MetalEngine and 84.1 for Ollama**. All eight replies differed in wording and reached the output cap. [Continuous batching](../evals/m5-air/second-pass/http/) uses a separate four-client test.
 
 ## Text generation
 
-The 32K decode rates exclude prompt processing. For the three 32,640-token prompts, building the initial prefix took **17.1–17.3 seconds**. With that prefix in memory, time to the first token of the follow-up was **126–181 ms**. Both engines passed **3/7** archived checks. They missed an identifier, a changed decision, an absent fact and an exact JSON format. The [document mode](USAGE.md#answer-questions-about-a-local-document) adds a separate source check. It was off for this comparison.
+The [32K replay](../evals/m5-air/rerun-2026-12-14/#correctness-and-concurrency) reproduced all seven archived sequences. Three passed the task checks. The other four missed an identifier, a revised decision, an absent fact or an exact output format. The optional [source check](USAGE.md#answer-questions-about-a-local-document) was off. Cached decode rates exclude prompt processing.
 
 When a batch shrinks, the M5 now runs short, uncompressed attention for the remaining requests together. Across [20 paired trials per width](../evals/m5-air/sweep/README.md#partial-batch-attention), two active streams went from **179.32 to 185.21 aggregate tok/s** and three from **230.40 to 239.79**. Every paired token sequence matched. Four active streams already used this path.
 
@@ -62,49 +94,14 @@ The M5 now shares cache reads across four query heads from 257 through 8,191 vis
 
 ### Four-row layout
 
-The [README chart](../README.md#sustained-32k-decoding) labels each session by its measured average device GPU power over the final ten minutes. The [10.07 W session](../evals/m5-air/rerun-2026-12-14/summary.json), [5.27 W nominal start](../evals/m5-air/unpack-nominal-endurance.json) and [2.62 W warm start](../evals/m5-air/unpack-endurance.json) all used the opt-in four-row projection. These readings describe observed power. The engine did not set wattage limits. Device state and other GPU workloads can affect the readings.
+The [endurance chart](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/four-row-replays.svg) labels each session by its measured average device GPU power over the final ten minutes. The [10.07 W session](../evals/m5-air/rerun-2026-12-14/summary.json), [5.27 W nominal start](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/unpack-nominal-endurance.json) and [2.62 W warm start](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/unpack-endurance.json) all used the opt-in four-row projection. These readings describe observed power. The engine did not set wattage limits. Device state and other GPU workloads can affect the readings.
 
 The fastest run in the original series used the opt-in four-row layout. We replayed the same cached prompt with the same binary from two starting states on AC. Each reply consumed the final prompt token and produced 128 predictions. All 998 replies reproduced the saved IDs.
 
 The warm run used less GPU energy per token and delivered fewer tokens per second. These device-wide estimates include other GPU clients. The [power measurements](../evals/m5-air/energy/fused.md#higher-power-replay-of-the-same-build) show why a short peak alone is a poor guide to sustained speed.
 
-### Earlier default layout
-
-![15 minutes of 32K decode on a 24 GB M5 Air. The fused build averaged 71.23 tokens per second, the prior build 77.23 and earlier Ollama 54.18.](../evals/m5-air/fused-endurance.svg)
-
-| Cached 32K fiction task, 15 minutes | [Fused build](../evals/m5-air/fused-endurance.json) | [Previous native](../evals/m5-air/prepared-endurance.json) | [Earlier Ollama](../evals/m5-air/ollama-endurance.json) |
-|---|---:|---:|---:|
-| Pooled decode | **71.23 tok/s** | 77.23 tok/s | 54.18 tok/s |
-| Including resets and first tokens | 71.19 tok/s | 77.19 tok/s | 52.74 tok/s |
-| First → last minute | 96.90 → 66.48 | 87.96 → 85.39 | 67.29 → 55.63 |
-| Slowest minute | 65.16 tok/s | 65.00 tok/s | 43.26 tok/s |
-| p95 between tokens | 17.07 ms | 17.07 ms | 22.39 ms |
-| Completed 128-token replies | 501 | 543 | 371 |
-
-**No minute reached 100 tok/s.** The fastest of the 501 timed replies delivered 127 token gaps in 1.28145 seconds (**99.11 tok/s**). GPU timestamps alone crossed 100 tok/s on 32 replies. Zero reached it at the stream callback. The fused run fell 31.4% from the first to last minute. Its slowest minute was 32.8% below the first, missing the 4% consistency goal. The process peaked at 1.76 GB. All 501 replies matched the saved token IDs on this one repeated question, including the known unsupported attribution.
-
-The fused build averaged 31.5% more tok/s than the historical Ollama run and 7.8% fewer than the previous native run. These are separate sessions. Estimated device GPU power averaged 5.31 W during the fused run versus 7.09 W previously. Background activity, device state, prefix handling and transport can differ. The [matched short trials](../evals/m5-air/ffn/) isolate the code change more closely. [Method and measurements](../evals/m5-air/README.md#long-context)
-
-### Earlier four-row trials
-
-The [four-row endurance check](../evals/m5-air/energy/fused.md#integrated-15-minute-check) started with a warmer machine and averaged **55.51 tok/s** at 2.91 W estimated device GPU power. All 391 replies matched. The best minute of that run reached 69.23 tok/s. A [repeat from nominal thermal state](../evals/m5-air/energy/fused.md#repeat-from-nominal-thermal-state) with the same binary averaged **72.97 tok/s**, starting at 96.35 and ending at 56.69. Keep the default for ordinary use until a sustained benefit is clear.
-
 ## Images, audio and memory
 
-On the correct image cases the pooled first-response ratio was **1.96×**. The mixed cases reached **1.77×**. Metal times through first token ID and Ollama through first visible text over localhost. That favors Metal. Timing through full response delivery reduced the ratios to **1.92× and 1.75×**. These media runs used a BF16 output head, FP32 KV and a 4K context. Memory covers the native process or the Ollama runner and excludes the Ollama parent.
+The [media comparison](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/rerun-2026-12-14/media.jsonl) uses complete response times because the native client records the first token ID and Ollama records the first visible text. Divide the sum of Ollama wall times by the corresponding MetalEngine total. The six correct image pairs gave **1.98×** and the four spoken-image pairs gave **1.90×**. Both engines misread the printed code. All 12 pairs count toward the memory comparison, including the OCR failures. Footprint covers the MetalEngine process or the Ollama runner, excluding the Ollama parent.
 
-The broader speech test had different voice and length settings. Metal delivered the first playable chunk sooner in 82 of 95 completed pairs. One additional Metal request reached its frame limit, and the worst startup was slower at 379 vs 247 ms. On a separate evaluation the model still transcribed noise and music as speech. Image and chart questions also exposed errors. Neither OCR reliability nor hallucination prevention is solved.
-
-## How close is this to the M5 limit?
-
-The M5 path shares unpacked weight tiles between SIMD groups for large prompt projections, uses TensorOps for eligible vision projections, packs full-attention KV and overlaps CPU encoding with GPU execution during prepared decoding. The [earlier tuning notes](TUNING-HISTORY.md) show how these paths evolved.
-
-At 32K, a single logical pass over packed matrices, the NVFP4 head and the two caches accounts for about **1.19 GB per generated token**. A steady 100 tok/s would need about **119 GB/s** under that assumption. At 120 tok/s the figure is **143 GB/s** against [Apple's 153 GB/s specification](https://www.apple.com/macbook-air/specs/). Reuse, cache misses, extra reads and unrelated clients all change actual traffic. This estimate cannot establish hardware saturation.
-
-During the paired 32K test, GPU command times accounted for 97.25% of prepared decode time. Eliminating every remaining gap at unchanged GPU time would take 93.18 to about 95.8 tok/s. Further gains need lower GPU time per token or more useful output per pass. Over the final ten minutes of the separate fused endurance run, GPU commands averaged **14.40 ms/token**. With the same time outside GPU commands, reaching 100 tok/s requires about **9.65 GPU ms/token** or a 33% reduction. At the same device GPU power, the budget is about 45 mJ/token compared with 66 measured.
-
-## Engineering targets
-
-1. **Correctness.** Check answers against the requested subject and version. Track incorrect OCR and invented transcripts alongside missed short or quiet speech. Keep these checks separate from raw model accuracy.
-2. **Sustained efficiency.** Target 100 tok/s at 32K with less than 4% slowdown. Compare warm and cool starts, final-minute throughput, p95 token gaps and GPU energy per token. Sustained 120 tok/s remains a stretch goal.
-3. **Concurrency.** Target 415.1 aggregate tok/s with four active requests at comparable latency. Measure unequal reply lengths separately and check every stream against independent decoding.
+The [speech and quality checks](../evals/m5-air/rerun-2026-12-14/) distinguish first playable audio from synthesis throughput. Both engines produced false descriptions for noise and music. Matching a stored waveform verifies repeatability only.

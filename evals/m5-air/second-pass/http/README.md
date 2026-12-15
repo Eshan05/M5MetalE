@@ -4,7 +4,7 @@ The [loopback API](../../../../docs/USAGE.md#continuous-http-batching) serves fo
 
 ## Four simultaneous clients
 
-[Release bundle test](packaged.jsonl) on the 24 GB M5 Air with the NVFP4 head and INT8 full-attention cache. A barrier releases four different prompts together. Each requests 96 tokens. The client timestamps visible content, includes prompt processing and drains every SSE response. Both modes produced the same four content hashes and token counts.
+[Release bundle test](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/http/packaged.jsonl) on the 24 GB M5 Air with the NVFP4 head and INT8 full-attention cache. A barrier releases four different prompts together. Each requests 96 tokens. The client timestamps visible content, includes prompt processing and drains every SSE response. Both modes produced the same four content hashes and token counts.
 
 | One warm burst | Serial | Continuous |
 |---|---:|---:|
@@ -28,7 +28,7 @@ The [isolated comparison](admission.jsonl) changes only the scheduler's admissio
 
 The active stream trades a single long pause for a series of shorter pauses. The worst gap fell by 93.4%, while the incoming reply started about 225 ms later. The p95 column captures the increased frequency of stalls. Whole admission can hide its single large stall below the top five percent cutoff.
 
-[Orca](https://www.usenix.org/conference/osdi22/presentation/yu) describes scheduling at iteration boundaries. [Sarathi-Serve](https://arxiv.org/abs/2403.02310) and [vLLM's chunked prefill guide](https://docs.vllm.ai/en/latest/configuration/optimization/#chunked-prefill) motivate budgeting prompt work around ongoing decode. The [earlier M5 experiment](../../experiments/admission.csv) tested 256 and 512 tokens. The [scheduler](../../../../Sources/MetalEngine/Scheduling/ContinuousBatch.swift) decodes first, rotates partial prompts, and processes up to 256 prompt tokens when replies remain active or 512 otherwise. Intermediate slices skip the final projection. Encoder preparation, tokenization and GPU contention can still add delay. The slice limit is a work budget, never a latency guarantee.
+[Orca](https://www.usenix.org/conference/osdi22/presentation/yu) describes scheduling at iteration boundaries. [Sarathi-Serve](https://arxiv.org/abs/2403.02310) and [vLLM's chunked prefill guide](https://docs.vllm.ai/en/latest/configuration/optimization/#chunked-prefill) motivate budgeting prompt work around ongoing decode. The [earlier M5 experiment](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/experiments/admission.csv) tested 256 and 512 tokens. The [scheduler](../../../../Sources/MetalEngine/Scheduling/ContinuousBatch.swift) decodes first, rotates partial prompts, and processes up to 256 prompt tokens when replies remain active or 512 otherwise. Intermediate slices skip the final projection. Encoder preparation, tokenization and GPU contention can still add delay. The slice limit is a work budget, never a latency guarantee.
 
 ## Checks and replay
 

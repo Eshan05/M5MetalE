@@ -1,10 +1,55 @@
 """Offline failure paths for hosted CI. No model, Metal or macOS imports."""
+import artifacts
+from published import check_current
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from context_curve import read_curve
 from results import AIR, http_queue, http_admission, lines, RELEASE, compare_requests, published, regressions, release_failures
 
 
 class Gates(unittest.TestCase):
+    def test_published_runtime_drift(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = root / ".build/release"
+            shader = "MetalEngine_MetalEngine.bundle/Shaders/test.metal"
+            worker = release / "lfm3-check"
+            for p in (worker, release / shader, root / "Sources/main.swift",
+                      root / "agent/serve.py", root / "metal", root / "Package.swift"):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"original")
+            meta = dict(worker=artifacts.digest(worker), runtimeSHA256=artifacts.runtime_digest(root),
+                        shaders={shader: artifacts.digest(release / shader)})
+            (root / "README.md").write_text("Documentation only")
+            check_current(root, meta)
+            for p in (worker, release / shader, root / "Sources/main.swift", root / "agent/serve.py"):
+                p.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    check_current(root, meta)
+                p.write_bytes(b"original")
+
+    def test_artifact_drift(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shader = root / "MetalEngine_MetalEngine.bundle/Shaders/math.metal"
+            shader.parent.mkdir(parents=True)
+            files = [shader, root / "lfm3-check", root / "metal-engine"]
+            for f in files:
+                f.write_bytes(b"original")
+            expected = artifacts.inventory(root)
+            artifacts.verify(root, expected)
+            for f in files:
+                f.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    artifacts.verify(root, expected)
+                f.write_bytes(b"original")
+            shader.unlink()
+            with self.assertRaises(ValueError):
+                artifacts.verify(root, expected)
+
     def test_http_coverage_and_parity(self):
         path = AIR / "second-pass/http"
         queue = lines(path / "pressure.jsonl")
@@ -21,6 +66,17 @@ class Gates(unittest.TestCase):
         queue[0]["rows"][0]["digest"] = "mismatch"
         with self.assertRaises(ValueError):
             http_queue(queue, metrics, checks)
+
+    def test_context_curve_requires_complete_trials(self):
+        source = AIR / "context.csv"
+        rows = source.read_text().splitlines()
+        self.assertEqual(sum(map(len, read_curve(source).values())), 24)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "context.csv"
+            for invalid in (rows[:-1], rows[:-1] + [rows[1]], [r.replace(",128,", ",127,") for r in rows]):
+                path.write_text("\n".join(invalid))
+                with self.assertRaises(ValueError):
+                    read_curve(path)
 
     def test_published_sources(self):
         ref = published()
@@ -62,7 +118,60 @@ class Gates(unittest.TestCase):
         from published import ROOT, check_claims
         readme = (ROOT / "README.md").read_text()
         check_claims(readme)
-        for old in ("326 tok/s", "93.4% shorter", "19–45% lower", "148 ms", "333.8 tokens/s", "1.40 s", "44.4% higher", "400 ms", "107.00 mJ",
-                    "156×", "55×", "15.83 s", "67.7%", "52.0%", "58.3%", "43.4%"):
+        for old in ("led all eight", "15.23 s", "60% less", "64% less", "97.5 tok/s",
+                    "1.06 s", "1.32 s", "1.89 GB", "163.3 mJ", "15/16", "7/11"):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 check_claims(readme.replace(old, "999", 1))
+
+    def test_public_panel_rules(self):
+        from public_cases import score
+        for rule, target, good, bad in (
+            ("choice", "A", "a.", "Answer A"),
+            ("retrieve", ["23","50"], "50 and 23", "50, 123"),
+            ("ocr", ["XY 17"], "code xy\n17", "xy 18"),
+            ("detectable_format:json_format", {}, '{"s":1}', "{s:1}"),
+            ("startend:quotation", {}, '"abc"', 'abc"'),
+            ("punctuation:no_comma", {}, 'abc', 'a,b'),
+            ("detectable_format:title", {}, '<<abc>>', '<< >>'),
+            ("startend:end_checker", {"end_phrase":"yes"}, 'Yes', 'Yes.'),
+            ("keywords:existence", {"keywords":["a", "b"]}, "B A", "a"),
+            ("detectable_format:number_bullet_lists", {"num_bullets":1}, "- a", "- a\n- b"),
+            ("detectable_content:number_placeholders", {"num_placeholders":2}, "[a][b]", "[a]"),
+        ):
+            with self.subTest(rule=rule):
+                case = dict(rule=rule, target=target)
+                self.assertTrue(score(case, good))
+                self.assertFalse(score(case, bad))
+                self.assertFalse(score(case, ""))
+
+    def test_single_pass_coverage(self):
+        from results import single_pass_reference
+        from observations import load
+        data = load()
+        self.assertEqual(sum(map(len, data.values())), 278)
+        ref = single_pass_reference()
+        self.assertEqual(ref["MetalEngine.context.32585.decodeTPS"], 97.49)
+        self.assertEqual(sum(k.startswith("public.") and k.endswith(".wall") for k in ref), 144)
+        self.assertNotIn("Ollama.video-0.wall", ref)
+
+    def test_measurement_archive(self):
+        import history_data
+        from unittest.mock import patch
+        from zipfile import ZipFile
+        import hashlib
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data, index = root / "input.zip", root / "index.json"
+            with ZipFile(data,"w") as z:
+                z.writestr("evals/file.csv", b"data")
+            with patch.object(history_data,"STORE",data), patch.object(history_data,"INDEX",index):
+                for payload in (b"wrong", b"data"):
+                    index.write_text(json.dumps(dict(sha256={"evals/file.csv":hashlib.sha256(payload).hexdigest()},
+                                                     retired=[])))
+                    if payload == b"wrong":
+                        with self.assertRaises(ValueError):
+                            history_data.restore(root)
+                    else:
+                        self.assertEqual(history_data.restore(root), 1)
+                        with self.assertRaises(FileExistsError):
+                            history_data.restore(root)

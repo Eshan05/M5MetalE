@@ -39,13 +39,13 @@ The last ten minutes averaged 94.17 tok/s. Device-wide GPU energy was approximat
 
 The [build record](build.json) pins the library, shaders, clients, toolchain and checkpoint. The isolated source copy contained b15102a plus the local reproduction changes, including optional media timestamp instrumentation. No changes to Sources/MetalEngine were required. The Mac was on AC with Low Power Mode off. Measurements used Ollama 0.40.19, Swift 6.3.3 and Python 3.15.2. The quality worker uses Swift 5 language mode. See the [original clients and replay commands](../historical/) and [machine-readable results](summary.json). In paired arrays Metal is first.
 
-The [media chart extract](media.jsonl) retains only the six fields used to group and plot each observation. The complete raw records are private. The measurement machine keeps them in ~/Dev/Data/MetalEngine/m5-air-202612/rerun-m42l4Om0/evidence. Transfer that directory, history.zip and the pinned tokenizer to rescore elsewhere. The SHA-256 of evidence/manifest.json is d3cdef8d4318120ce3e3b170b16829326035f0487299ba1e66daf1a4161c6c98. The preserved inputs reproduced summary.json byte for byte.
+The [media chart extract](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/rerun-2026-12-14/media.jsonl) retains only the six fields used to group and plot each observation. The complete raw records are private. The measurement machine keeps them in ~/Dev/Data/MetalEngine/m5-air-202612/rerun-m42l4Om0/evidence. Transfer that directory, history.zip and the pinned tokenizer to rescore elsewhere. The SHA-256 of evidence/manifest.json is d3cdef8d4318120ce3e3b170b16829326035f0487299ba1e66daf1a4161c6c98. The preserved inputs reproduced summary.json byte for byte.
 
 ~~~sh
 data="$HOME/Dev/Data/MetalEngine/m5-air-202612"
 raw="$data/rerun-m42l4Om0/evidence"
 shasum -a 256 "$raw/manifest.json"
-python3 -B - "$raw/round17/confirm.jsonl" <<'PYTHON' | cmp - evals/m5-air/rerun-2026-12-14/media.jsonl
+python3 -B - "$raw/round17/confirm.jsonl" <<'PYTHON' | cmp - <(git show b942557:evals/m5-air/rerun-2026-12-14/media.jsonl)
 import json, sys
 fields = "name engine block input externalMS peakMB".split()
 for row in map(json.loads, open(sys.argv[1])):

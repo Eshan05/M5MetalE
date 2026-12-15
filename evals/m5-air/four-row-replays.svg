@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 284" role="img" aria-labelledby="title desc">
-<title id="title">Four-row 32K decode · tokens/s</title><desc id="desc">Legend values are pooled stream rates. Runs were recorded separately.</desc>
+<title id="title">Earlier 32K runs · tokens/s</title><desc id="desc">Legend values are pooled stream rates. Runs were recorded separately.</desc>
 <style>
 text { font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #293342 }
 .bold { font-weight: 650 }
@@ -16,7 +16,7 @@ text { font: 14px system-ui, sans-serif; font-variant-numeric: tabular-nums; fil
   .violet { color: #b7a1ff }
 }
 </style>
-<text x="8" y="20" class="bold" text-anchor="start">Four-row 32K decode · tokens/s</text>
+<text x="8" y="20" class="bold" text-anchor="start">Earlier 32K runs · tokens/s</text>
 <text x="630" y="20" class="note" text-anchor="end">GPU power averaged over the final 10 minutes</text>
 <text x="36" y="240.0" class="note" text-anchor="end">40</text>
 <path d="M46 235.0H620" class="rule" stroke-dasharray="0"/>

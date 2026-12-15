@@ -70,13 +70,13 @@ standard library. Use a new seed and output path, then pass the archive to
 `run.py --fixtures PATH` before the subcommand. Use the bundled archive for the
 exact benchmark inputs above.
 
-[Recorded per-workload results](validation.txt) include throughput ranges and
+[Recorded per-workload results](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/long-context/validation.txt) include throughput ranges and
 individual quality failures. [Raw responses](results/) include the original peak
 memory and timing measurements.
 
 ## Optional document QA
 
-For an explicit single-value question about one named subject, the answerer can select a labeled field or follow a typed reference such as a numbered locker. It checks the literal against the selected field. An unsupported answer gets one retry. Conflicts and missing matches in recognized records return UNKNOWN. This is a narrow English lookup rule. Ordinary passage ranking still handles prose, comparisons and unrecognized formats. See the [field selection checks](../m5-air/attention/README.md#answer-checks).
+For an explicit single-value question about one named subject, the answerer can select a labeled field or follow a typed reference such as a numbered locker. It checks the literal against the selected field. An unsupported answer gets one retry. Conflicts and missing matches in recognized records return UNKNOWN. This is a narrow English lookup rule. Ordinary passage ranking still handles prose, comparisons and unrecognized formats. See the [field selection checks](../m5-air/attention/README.md#earlier-grouped-prefill-answer-checks).
 
 From the package root, run the following checks against a fresh output directory.
 The existing reference environment provides Hugging Face tokenizers. The original

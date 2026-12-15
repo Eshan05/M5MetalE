@@ -63,7 +63,7 @@ Pass one of the following to the benchmark command to isolate a suite. Each invo
 | --suite soak | Twelve serial/adaptive pairs per long input |
 | --suite memory | Separate processes on the same 32,640-token fiction input |
 
-[Scoring](score.py) rejects incomplete trials, token divergence and mismatches against the 4K IDs or 32K digests. The [original trials](trials/) retain per-reply IDs, callback times, verification counts and energy samples, including warmups. [Saved aggregates](results.csv) include answer digests and unrounded token counts.
+[Scoring](score.py) rejects incomplete trials, token divergence and mismatches against the 4K IDs or 32K digests. The [original trials](trials/) retain per-reply IDs, callback times, verification counts and energy samples, including warmups. [Saved aggregates](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/speculation/results.csv) include answer digests and unrounded token counts.
 
 Rebuild and compare the published rows from this directory with Bash and Python. No model or GPU is required.
 

@@ -12,6 +12,6 @@ Production projection, 1,024-logit tiles and final reduction are the separate co
 | 2 | 1131.99 | 1145.85 | +0.98% | +2.66% | 7/56 |
 | 4 | 1133.73 | 1125.70 | −1.12% | +0.63% | 10/56 |
 
-[Recorded samples](head.csv) use positive arm IDs for separate and negative for fused. After one excluded warmup per arm and input, two orders rotate then reverse, with eight executions in each timed GPU command buffer. Columns show medians and median paired time changes. All 336 values matched the reference winning token and score bits for their input. No claim about end-to-end speed, energy, sampling, or sustained performance.
+[Recorded samples](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/head/head.csv) use positive arm IDs for separate and negative for fused. After one excluded warmup per arm and input, two orders rotate then reverse, with eight executions in each timed GPU command buffer. Columns show medians and median paired time changes. All 336 values matched the reference winning token and score bits for their input. No claim about end-to-end speed, energy, sampling, or sustained performance.
 
 From checkout root, run `python3 -B evals/m5-air/second-pass/head/score.py` to verify the archive or `bash evals/m5-air/second-pass/head/replay.sh` to repeat locally with the same checkpoint. The replay builds outside the checkout.

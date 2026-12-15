@@ -1,14 +1,17 @@
 """Regenerate the README charts from the checked-in M5 measurements."""
 import argparse
-import csv
 import json
-from statistics import mean
+import re
+from statistics import median
+import sys
+from pathlib import Path
 from xml.sax.saxutils import escape
 
-from report import HERE, pairs
+HERE = Path(__file__).resolve().parent
 
-RELEASE = HERE / "rerun-2026-12-14"
-RESULTS = json.loads((RELEASE / "summary.json").read_bytes())
+sys.path.insert(0, str(HERE.parent / "benchmarks"))
+from context_curve import EXCERPTS
+from observations import GROUPS, load
 
 
 def label(x, y, value, style="", anchor="start"):
@@ -59,6 +62,85 @@ def comparison(title):
             legend(548, 21, "amber", "Ollama")]
 
 
+def overview():
+    series = {e: {n: cases[f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
+              for e, cases in load().items()}
+    title = "LFM3 Omni 2B on Apple M5 Air"
+    lengths = list(EXCERPTS)
+    longest = lengths[-1]
+    reference = max(("Ollama", "MLX-VLM"), key=lambda e: series[e][longest])
+    gain = series["MetalEngine"][longest] / series[reference][longest] - 1
+    desc = "Decode speed in tokens per second. " + " ".join(
+        f"{length:,} inputs: " + ", ".join(f"{e} {rates[length]:.1f}" for e, rates in series.items()) + "."
+        for length in lengths)
+    chart = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 424" role="img" aria-labelledby="title desc">',
+        f'<title id="title">{title} · Decode speed</title><desc id="desc">{escape(desc)}</desc>',
+        """<style>
+text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       font-variant-numeric: tabular-nums; fill: currentColor }
+svg { color: #19222e }
+.heading { font-size: 25px; font-weight: 700 }
+.gain { font-size: 24px; font-weight: 700 }
+.legend { font-weight: 600 }
+.meta { color: #536171 }
+.grid { stroke: #8392a5; stroke-opacity: .21 }
+.metal { color: #e5520a }
+.ollama { color: #697785 }
+.mlx { color: #40669d }
+.rate { font-weight: 700; font-size: 17px }
+.small { font-size: 15px; font-weight: 550 }
+@media (prefers-color-scheme: dark) {
+  svg { color: #eff3f8 }
+  .meta { color: #b2bfce }
+  .metal { color: #ff8749 }
+  .ollama { color: #aeb8c4 }
+  .mlx { color: #85b8fc }
+}
+</style>""",
+        label(18, 33, title, "heading"),
+        label(18, 60, "Decode speed (tokens/s) · Batch 1 · 128 output tokens · One pass", "meta"),
+        label(882, 33, f"{gain:+.0%} at 32K", "metal gain", "end"),
+        label(882, 60, f"MetalEngine vs {reference}", "meta", "end"),
+    ]
+    xs = [100 + 105*i for i in range(len(lengths))]
+    for tick in range(0, 121, 30):
+        y = 348 - 2*tick
+        chart += [f'<path class="grid" d="M60 {y}H880"/>', label(48, y+5, tick, "meta", "end")]
+    for x, length in zip(xs, lengths):
+        text = str(length) if length < 1024 else f"{round(length/1024)}K"
+        chart += [f'<path class="grid" d="M{x} 98V348"/>', label(x, 375, text, "meta", "middle")]
+    chart.append(label(470, 409, "Input context (tokens)", "meta", "middle"))
+
+    def marker(style, x, y):
+        if style == "metal":
+            return f'<circle cx="{x}" cy="{y}" r="6"/>'
+        if style == "mlx":
+            return f'<rect x="{x-4.5}" y="{y-4.5}" width="9" height="9"/>'
+        return f'<path d="M{x} {y-6}l6 11h-12Z"/>'
+
+    for engine, style, key in [("MetalEngine", "metal", 96), ("MLX-VLM", "mlx", 282), ("Ollama", "ollama", 433)]:
+        rates = series[engine]
+        if max(rates.values()) > 120:
+            raise ValueError("Adjust the context chart scale")
+        points = [(x, round(348 - 2*rates[n], 1)) for x, n in zip(xs, lengths)]
+        coords = " ".join(f"{x},{y}" for x, y in points)
+        stroke = 'stroke="currentColor" stroke-width="' + ("4" if style == "metal" else "2.6") + '"'
+        if style == "ollama":
+            stroke += ' stroke-dasharray="7 5"'
+        chart += [f'<g class="{style}" fill="currentColor">',
+                  f'<polyline points="{coords}" fill="none" {stroke} stroke-linejoin="round"/>',
+                  f'<path d="M{key} 317h38" {stroke}/>', marker(style, key+19, 317),
+                  label(key+47, 323, engine, "legend")]
+        for (x, y), n in zip(points, lengths):
+            # Put the two close controls on opposite sides even when their lines cross.
+            lower = "Ollama" if series["MLX-VLM"][n] >= series["Ollama"][n] else "MLX-VLM"
+            chart += [marker(style, x, y), label(x, round(y+23 if engine == lower else y-13, 1), f"{rates[n]:.1f}",
+                                                 "rate" if style == "metal" else "small", "middle")]
+        chart.append("</g>")
+    return "\n".join([*chart, "</svg>", ""])
+
+
 def energy():
     title = "Energy per token and per answer on the M5 Air"
     parts = [("GPU", "#3278ed"), ("DRAM", "#17b9ad"), ("CPU", "#f6bc25")]
@@ -66,28 +148,23 @@ def energy():
     for x, (name, color) in zip((8, 82, 168), parts, strict=True):
         chart.append(f'<rect x="{x}" y="10" width="12" height="12" rx="3" fill="{color}"/>')
         chart.append(label(x+19, 21, name, "bold"))
-    with (HERE / "energy/text.csv").open() as f:
-        text = list(csv.DictReader(f))
-    with (HERE / "energy/media.csv").open() as f:
-        media = list(csv.DictReader(f))
+    data = load()
     groups = [
-        ("Text · millijoules per output token", text, 240),
-        ("Image · joules per answer", [r for r in media if r["case"] in ("shapes1024", "screen-highlight")], 42),
-        ("Spoken question + image · joules per answer", [r for r in media if r["case"] in ("mixed-amount", "spoken-jpeg")], 42),
+        ("Text · millijoules per output token", GROUPS["text"], 270),
+        ("Image · joules per answer", GROUPS["image"], 48),
+        ("Spoken question + image · joules per answer", GROUPS["mixed"], 68),
     ]
     for index, (heading, rows, limit) in enumerate(groups):
         y = 35 + 121*index
         chart.extend([f'<path d="M8 {y}H632" class="rule"/>', label(8, y+23, heading, "bold")])
-        for i, (key, name) in enumerate([("M", "MetalEngine"), ("V", "MLX-VLM"), ("O", "Ollama")]):
-            samples = [r for r in rows if r["engine"] == key]
-            if len(samples) != (24 if index == 0 else 12):
-                raise ValueError(f"Missing or extra {name} measurements for {heading}")
-            divisor = sum(int(r["output_tokens"]) for r in samples) if index == 0 else 1000*len(samples)
+        for i, name in enumerate(("MetalEngine", "MLX-VLM", "Ollama")):
+            samples = [data[name][case] for case in rows]
+            divisor = sum(int(r["count"]) for r in samples) if index == 0 else 1000*len(samples)
             top = y + 36 + 27*i
             chart.append(label(8, top+13, name))
             total = 0
             for part, color in parts:
-                value = sum(float(r[f"{part.lower()}_mJ"]) for r in samples) / divisor
+                value = sum(float(r[f"{part.lower()}MJ"]) for r in samples) / divisor
                 if not 0 < value <= limit-total:
                     raise ValueError(f"Invalid {part} segment for {name}")
                 x = 123 + 436*total/limit
@@ -96,7 +173,7 @@ def energy():
                 total += value
             chart.append(label(632, top+13, f"{total:.2f}", "bold", "end"))
     chart.append(label(8, 414, "M5 Air · Device-wide energy estimates for warm requests, including prompt processing.", "note"))
-    return svg(title, "Stacked GPU, DRAM and CPU energy. Each total averages repeated requests.", 426, chart)
+    return svg(title, "Stacked GPU, DRAM and CPU energy. One warm request per case.", 426, chart)
 
 
 def batch():
@@ -107,53 +184,58 @@ def batch():
         ("burst-bf", "BF16 · equal lengths"),
         ("mixed-bf", "BF16 · unequal lengths"),
     ]):
-        rates = [RESULTS["batch"][case][arm]["tok_s"] for arm in ("joined", "ollama")]
+        rates = [DETAILS["batchTPS"][case][arm] for arm in ("joined", "ollama")]
         y = 42 + i*44
         chart.append(label(8, y+19, name))
-        chart.extend(bars(190, y, 376, 350, rates, ".1f"))
-    chart.append(label(8, 193, "Two bursts per engine per row. Head labels apply to MetalEngine only.", "note"))
+        chart.extend(bars(190, y, 376, 280, rates, ".1f"))
+    chart.append(label(8, 193, "One burst per engine per row. Head labels apply to MetalEngine only.", "note"))
     return svg(title, "Higher is better. Each burst serves four independent prompts.", 204, chart)
 
 
 def media():
-    title = "Media by input · lower is better"
-    chart = comparison(title)
-    chart.extend([label(8, 54, "Input", "note"), label(162, 54, "Full response · ms", "bold"),
-                  label(410, 54, "Process peak · MB", "bold")])
-    data = [json.loads(line) for line in (RELEASE / "media.jsonl").read_bytes().splitlines()]
-    ab = pairs(data, ["name", "block"], "engine", "share", "ollama")
-    for i, (key, name) in enumerate([
-        ("shapes1024", "Shapes"), ("screen-highlight", "Highlighted field"),
-        ("earth-nasa", "Earth"), ("mixed-amount", "Spoken + PNG"),
-        ("spoken-jpeg", "Spoken + JPEG"), ("ocr768", "OCR · both wrong"),
-    ]):
-        group = [(a, b) for a, b in ab if a["name"] == key]
-        if len(group) != 2 or any(a["input"] != b["input"] for a, b in group):
-            raise ValueError(f"Missing or unmatched media pairs for {key}")
-        y = 71 + i*43
-        if i in (3, 5):
-            chart.append(f'<path d="M8 {y-8}H631" class="rule"/>')
-        chart.append(label(8, y+19, name))
-        for x, field, limit, reduce in [(162, "externalMS", 4500, mean), (410, "peakMB", 5000, max)]:
-            values = [reduce(r[field] for r in arm) for arm in zip(*group)]
-            chart.extend(bars(x, y, 162, limit, values, ",.0f"))
-    chart.append(label(8, 343, "Two runs per input. Bars show mean response time and the larger memory peak.", "note"))
-    return svg(title, "Both engines missed OCR. The two spoken questions use the same invoice.", 354, chart)
+    title = "Complete answer and peak worker memory"
+    rows = load()
+    engines = ("MetalEngine", "MLX-VLM", "Ollama")
+    colors = ("teal", "violet", "amber")
+    chart = [legend(x, 19, color, name) for x, color, name in zip((8, 154, 272), colors, engines)]
+    chart.extend([label(632, 19, "Lower is better", "note", "end"),
+                  label(172, 50, "Response time (s)", "bold"), label(418, 50, "Peak memory (GB)", "bold")])
+    cases = GROUPS["image"] + GROUPS["mixed"]
+    names = ("Shapes", "Highlighted text", "Printed code", "Earth photo", "Spoken · PNG", "Spoken · JPEG")
+    for i, (key, name) in enumerate(zip(cases, names, strict=True)):
+        y = 66 + 62*i
+        chart.extend([label(8, y+25, name), f'<path d="M8 {y-8}H632" class="rule"/>'])
+        for j, (engine, color) in enumerate(zip(engines, colors)):
+            row = rows[engine][key]
+            top = y + 16*j
+            for x, value, limit in [(172, row["wall"], 4), (418, row["processPeakMB"]/1000, 5.5)]:
+                if not 0 < value <= limit:
+                    raise ValueError(f"Media chart scale exceeded for {engine} {key}")
+                chart.append(f'<rect x="{x}" y="{top}" width="{160*value/limit:.2f}" height="10" '
+                             f'rx="2" class="{color}" fill="currentColor"/>')
+                chart.append(label(x+208, top+10, f"{value:.2f}", "note", "end"))
+    return svg(title, "Six matched requests, including the printed code all three engines misread.", 436, chart)
 
 
 def speech():
     title = "First playable audio · milliseconds ↓"
     chart = comparison(title)
-    for i, (key, name) in enumerate([("firstMS", "Median"), ("p95MS", "95th percentile")]):
-        values = [RESULTS["speech"][arm][key] for arm in ("metal", "ollama")]
+    for i, name in enumerate(("Median", "95th percentile")):
+        values = []
+        for arm in ("metal", "ollama"):
+            samples = sorted(DETAILS["speech"][arm]["firstMS"])
+            if len(samples) != 12:
+                raise ValueError("Expected 12 speech samples")
+            values.append(median(samples) if i == 0 else samples[-1])
         y = 42 + i*44
         chart.append(label(8, y+19, name))
-        chart.extend(bars(155, y, 410, 140, values, ".0f"))
-    return svg(title, "Time to the first playable audio chunk across 24 matched pairs.", 128, chart)
+        chart.extend(bars(155, y, 410, 260, values, ".1f"))
+    chart.append(label(8, 148, "12 paired prompts · Nearest-rank p95 is the longest wait in this sample.", "note"))
+    return svg(title, "Latency from request to the first playable audio chunk.", 160, chart)
 
 
 def sustained():
-    title = "Four-row 32K decode · tokens/s"
+    title = "Earlier 32K runs · tokens/s"
     chart = [label(8, 20, title, "bold"), label(630, 20, "GPU power averaged over the final 10 minutes", "note", "end")]
     def y(rate):
         return round(235 - (rate-40)*2.6, 2)
@@ -163,12 +245,11 @@ def sustained():
     for i in range(15):
         chart.append(label(46+i*41, 255, i+1, "note", "middle"))
     chart.append(label(333, 275, "Minute", "note", "middle"))
-    for x, color, source in [
-        (8, "teal", None), (224, "violet", "unpack-nominal"), (444, "amber", "unpack"),
-    ]:
-        data = json.loads((HERE / f"{source}-endurance.json").read_bytes()) if source else RESULTS["endurance"]
-        device = data["finalTenMinutes"]["device"] if source else data["lastTenDevice"]
-        rates = [m["rate"] for m in data["minutes"]] if source else data["minutes"]
+    baseline = json.loads((HERE / "rerun-2026-12-14/summary.json").read_bytes())["endurance"]
+    for x, color, data in zip((8, 224, 444), ("teal", "violet", "amber"),
+                              [baseline, *DETAILS["endurance"]], strict=True):
+        device = data["lastTenDevice"]
+        rates = data["minutes"]
         if len(rates) != 15 or not all(40 <= r <= 100 for r in rates):
             raise ValueError("Unexpected endurance series")
         chart.append(legend(x, 50, color, f'{device["gpuW"]:.2f} W · {data["rate"]:.2f} tok/s'))
@@ -182,11 +263,20 @@ def sustained():
 
 
 if __name__ == "__main__":
+    DETAILS = json.loads((HERE / "details.json").read_bytes())
+    if DETAILS["worker"] != json.loads((HERE / "observations.json").read_bytes())["worker"]:
+        raise ValueError("Supplementary benchmarks use a different release worker")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Fail if a chart needs regeneration")
     args = parser.parse_args()
-    for filename, draw in [("energy.svg", energy), ("batch.svg", batch), ("media.svg", media),
-                           ("speech.svg", speech), ("four-row-replays.svg", sustained)]:
+    charts = {"overview.svg": overview, "batch.svg": batch, "media.svg": media,
+              "energy.svg": energy, "speech.svg": speech, "four-row-replays.svg": sustained}
+    if args.check:
+        readme = (HERE.parents[1] / "README.md").read_text()
+        embedded = re.findall(r"!\[[^\]]+\]\(evals/m5-air/([^/)]+\.svg)\)", readme)
+        if sorted(embedded) != sorted(charts) or embedded[0] != "overview.svg":
+            raise SystemExit("Embed each M5 chart once in the README, with the context sweep first")
+    for filename, draw in charts.items():
         path = HERE / filename
         content = draw().encode()
         if args.check:

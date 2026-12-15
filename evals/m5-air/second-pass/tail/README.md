@@ -15,7 +15,7 @@ All preceding layers still see all rows. Only the final row supplies the next pr
 
 ## Measurement and checks
 
-[Driver](Tail.swift) · [Raw timings and SHA-256 digests](tail.csv) · [Scorer](score.py)
+[Driver](Tail.swift) · [Raw timings and SHA-256 digests](https://github.com/Eshan05/M5MetalE/blob/b942557a59806256f9ea1a4a624ca116a84a4680/evals/m5-air/second-pass/tail/tail.csv) · [Scorer](score.py)
 
 Release build on the 24 GB M5 Air, AC power, warmed LFM3 Omni, NVFP4 head, INT8 full-attention cache. Arm 0 uses ordinary `forward`. Arm 1 enables the experimental tile. Time starts with prompt IDs and an empty session, ending with full logits. New session per sample. Each fixture runs twice with reversed order. Four 4K prompts and two 32K prompts were held out of the earlier timing screen. Rounds −1 and −2 are warmup and boundary checks. Exclude them from timings.
 

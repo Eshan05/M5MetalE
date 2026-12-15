@@ -31,7 +31,7 @@ Both measured suites run the [native video check](../multimodal/video.swift) wit
 
 ## Full coverage
 
-The 412 requests in the main matrix are **in addition to** the original benchmark clients. Engine order alternates. The matrix uses warmed processes, reports worker lifetime physical peak and sampled within-request p95, and estimates GPU, CPU and DRAM energy from device counters. Energy is mJ per output token for text and mJ per completed request for media. See the [measurement notes](../../docs/PERFORMANCE.md) for original timing boundaries.
+The full suite runs 412 requests in the main matrix, a separate [72-request context sweep](../../docs/PERFORMANCE.md#decode-speed-by-context-length), 144 [public subset requests](#single-observations-and-public-subsets) and the original benchmark clients. Engine order alternates. The matrix uses warmed processes, reports worker lifetime physical peak and sampled within-request p95, and estimates GPU, CPU and DRAM energy from device counters. Energy is mJ per output token for text and mJ per completed request for media. See the [measurement notes](../../docs/PERFORMANCE.md) for original timing boundaries.
 
 | Area | Checks and controls |
 |---|---|
@@ -63,3 +63,56 @@ The converter clones the local tensors, adapts their names and metadata, verifie
 [M5 benchmarks](../../.github/workflows/benchmarks.yml) runs manually on protected master. Dispatch it for each trusted revision to measure. Configure the `m5-benchmarks` environment with approval and branch restrictions and install the GitHub CLI on a dedicated, isolated runner labeled `self-hosted`, `macOS`, `ARM64`, `m5`. Restrict runner access to this trusted workflow outside the repository. Public PR jobs must never execute on the personal benchmark machine.
 
 Blank baseline selects the latest successful matching suite among the last 100 successful manual master runs. Enter a run ID to pin a comparison, or `published` to start from the archive alone. A selected but unavailable artifact fails the job. Only the plan, stage list, summary and snapshot are uploaded for 90 days. Save accepted snapshots outside Actions for longer comparisons.
+
+## Single observations and public subsets
+
+The [inventory](../INVENTORY.tsv) separates experimental configurations, published trials, input checks and answer grading. A run covers only the cases recorded in its plan and completed logs. The full job adds 144 scored requests on external data. Provision the panel once on the dedicated M5. Only the preparation step downloads data.
+
+~~~sh
+panel="$HOME/Dev/Data/MetalEngine/public-v1"
+python3 -B evals/benchmarks/public_cases.py "$panel"
+~~~
+
+The runner reads `METALENGINE_PUBLIC` or the directory above. It verifies dataset revisions, the manifest and each media digest. Missing inputs stop the plan. A changed conversion or prompt requires reviewing a new baseline. The first run with the external panel needs a new baseline series. For the manual job, select `published` for the initial comparison.
+
+To measure one observation per distinct case with a tested package, use the private directory produced by a smoke or full run. The runner validates the packaged worker and shaders against the recorded digests. It also checks both model manifests and the current launch scripts. The 134 main requests include all eight context lengths. Video runs on MetalEngine and MLX-VLM. Main and external measurements use separate directories.
+
+~~~sh
+python3 -B evals/benchmarks/once.py "$out/full" "$out/once"
+python3 -B evals/benchmarks/once.py "$out/full" "$out/public" --external "$panel"
+python3 -B evals/benchmarks/observations.py "$out" "$out/report"
+~~~
+
+Use `$out/full` as the package directory for the export example. Use `--resume` on an interrupted comparison only when the package, cases and model digests match. The exporter removes prompts, media and responses. A single pass cannot establish variance, sustained speed or a passing repeated CI baseline. Historical controls that modify the runtime use their own builds. Native diagnostic clients link to a separate testing library. The shipping worker and its resource bundle are checked between stages.
+
+To check the local CLI against the published measurements, run `python3 -B evals/benchmarks/published.py --current` from the checkout. It requires the same runtime sources, worker bytes and shader bundle. A separate rebuild can produce a different binary even with identical sources. Normal CI validates the published data and warns on changed runtime inputs so a new build can still be benchmarked.
+
+The [supplemental exporter](details.py) reads the archived single pass, including the native batch and speech clients, packaged worker checks and earlier endurance records. Point `$out` at the original run containing `measurements/native`, `extra` and `full`. The [published extract](../m5-air/details.json) keeps offline rendering independent of the private archive.
+
+~~~sh
+python3 -B evals/benchmarks/details.py "$out" | cmp - evals/m5-air/details.json
+python3 -B evals/m5-air/charts.py --check
+~~~
+
+### Diagnostic coverage
+
+| Dataset | Selection and local scoring |
+|---|---|
+| [IFEval](https://github.com/google-research/google-research/tree/26d8ccdab6fec61b5c83ad6327ea8bda9e580288/instruction_following_eval) | First two single-instruction prompts for each of eight supported rules. One strict check per answer. |
+| [RULER](https://huggingface.co/datasets/lighteval/RULER-32768-Qwen-3) | Multikey, multivalue and variable tracking at nominal 4K, 16K and 32K. First row in each split. All target values must appear. The measured input count uses the engine tokenizer. |
+| [OCRBench](https://huggingface.co/datasets/echo840/OCRBench) | Twelve test rows starting at zero with stride 83. Lowercase, collapse whitespace and check answer containment. |
+| [OmniBench](https://huggingface.co/datasets/m-a-p/OmniBench) | Twelve train rows starting at zero with stride 95. Exclude row 1045 because its 30-second audio exceeds the 20-second limit. Score a single choice letter with an optional final period. |
+
+These are fixed development subsets with local scoring. See the [selection code](public_cases.py) for pinned revisions, output limits and rules. Keep dataset payloads and individual responses outside Git.
+
+## Recovering measurements
+
+The full and plan jobs restore earlier kernel data into their disposable checkout before any historical scoring. The [index](history-data.json) records a SHA-256 per file. The preferred source is `~/Dev/Data/MetalEngine/history-b942557.zip`, configurable through `METALENGINE_HISTORY_DATA`. An absent archive falls back to Git commit `b942557`. A corrupt archive fails verification. A shallow checkout needs the original commit available locally.
+
+~~~sh
+dest=$(mktemp -d "$HOME/Dump/Scratch/metale-history.XXXXXXXX")
+python3 -B evals/benchmarks/history_data.py "$dest/measurements"
+python3 -B evals/benchmarks/history_data.py "$dest/all" --git --all
+~~~
+
+The second command includes retired reports and the old reference directory. To run an older standalone scorer with its relative input paths, overlay the first restore on a disposable copy of the repository. The main checkout only needs the current fixtures in [evals/reference](../reference/).

@@ -21,6 +21,8 @@ import run
 import score_endurance
 import legacy
 
+REPORT_HASHES = read(HERE / "report-sha256.json")
+
 
 def compact(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
@@ -35,6 +37,16 @@ def check(actual, expected, name):
         raise ValueError(f"Archive mismatch for {name}")
 
 
+def verify_extract(path):
+    # Keep live regression inputs under direct comparison. Retired extracts
+    # and charts are pinned to the output of the original archive replay.
+    if path.name in REPORT_HASHES:
+        check(hashlib.sha256(path.read_bytes()).hexdigest(), REPORT_HASHES[path.name], path.name)
+    else:
+        check(path.read_bytes(), (REFERENCE / path.name).read_bytes(), path.name)
+    print("Verified", path.name)
+
+
 def project(out, rows, name, fields=None):
     path = out / (name + ".jsonl")
     with path.open("x") as stream:
@@ -42,8 +54,7 @@ def project(out, rows, name, fields=None):
             if fields:
                 row = {k: row.get(k) for k in fields.split()}
             print(compact(row), file=stream)
-    check(path.read_bytes(), (REFERENCE / path.name).read_bytes(), name)
-    print("Verified", path.name)
+    verify_extract(path)
 
 
 def partial(out, raw):
@@ -72,8 +83,7 @@ def endurance(out, raw, z):
                               for m in data["intervals"]]
         name = engine + "-endurance.json"
         (out / name).write_text(json.dumps(summary, indent=2) + "\n")
-        check((out / name).read_bytes(), (REFERENCE / name).read_bytes(), name)
-        print("Verified", name)
+        verify_extract(out / name)
     for arm in ("prepared", "fused", "four", "four-retry", "unpack", "unpack-nominal"):
         log = out / arm
         log.mkdir()
@@ -82,16 +92,11 @@ def endurance(out, raw, z):
         scored = score_endurance.score(log / "tokens.jsonl", log / "counters.jsonl")
         name = arm + "-endurance.json"
         (out / name).write_text(json.dumps(scored, indent=2) + "\n")
-        actual = read(out / name)
-        # Older reports omit metrics introduced in later versions of the scorer.
-        for k, v in read(REFERENCE / name).items():
-            check(actual[k], v, f"{name} {k}")
-        print("Verified", name)
+        verify_extract(out / name)
     for arm in ("fused", "four"):
         plot.draw(out, arm)
         name = arm + "-endurance.svg"
-        check((out / name).read_bytes(), (REFERENCE / name).read_bytes(), name)
-        print("Verified", name)
+        verify_extract(out / name)
 
 
 def quality(raw):
@@ -195,8 +200,8 @@ def main():
                 args.runs, fixtures)
         regenerate(z, args.output)
     output = render(args.output)
-    check(output, render(REFERENCE), "printed tables")
     (args.output / "report.txt").write_text(output)
+    verify_extract(args.output / "report.txt")
     print("All tables match", args.output / "report.txt")
 
 
