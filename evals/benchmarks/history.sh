@@ -57,7 +57,7 @@ fi
 mkdir verifier
 cp -R Sources Package.swift verifier/
 mkdir -p verifier/evals/m5-air
-for dir in profile repro attention; do ln -s "$a/$dir" "verifier/evals/m5-air/$dir"; done
+for dir in profile repro attention experiments; do ln -s "$a/$dir" "verifier/evals/m5-air/$dir"; done
 cp -R "$a/speculation" verifier/evals/m5-air/
 ln -s "$PWD/evals/long-context" verifier/evals/
 ln -s "$PWD/.venv-ref" verifier/
@@ -66,15 +66,17 @@ mv Sources/MetalEngine/Models/LFM3/Audio/{AudioStream,TranscriptionStream}.swift
 for rev in live-decode streaming-audio batch-attention; do
     git apply --unidiff-zero --directory=Sources/MetalEngine "$h/$rev.patch"
 done
+# Trial 6 resolves its inputs relative to the verifier, including during preflight.
+local_evals="$PWD/evals/m5-air"
 mkdir chain
-cp -R Sources "$a/speculation/Verify.swift" chain/
-(cd chain && git apply -p0 "$a/speculation/verify.patch" &&
-    git apply --unidiff-zero "$a/experiments/compact.patch" &&
-    git apply --unidiff-zero "$a/experiments/chain.patch")
+cp -R Sources "$local_evals/speculation/Verify.swift" chain/
+(cd chain && git apply -p0 "$local_evals/speculation/verify.patch" &&
+    git apply --unidiff-zero "$local_evals/experiments/compact.patch" &&
+    git apply --unidiff-zero "$local_evals/experiments/chain.patch")
 if [[ $mode == full ]]; then
     "$py" -B evals/m5-air/speculation/benchmark.py "$out/speculation"
     python3 -B "$a/speculation/score.py" "$out/speculation/"*.jsonl
-    bash "$a/experiments/replay.sh" 6
+    bash "$local_evals/experiments/replay.sh" 6
 else
     "$py" -B - <<'PY'
 from pathlib import Path

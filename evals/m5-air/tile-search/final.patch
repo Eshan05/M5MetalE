@@ -1,13 +1,16 @@
 --- a/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
 +++ b/Sources/MetalEngine/Models/LFM3/Text/LFM3GPU.swift
-@@ -1351 +1351 @@
+@@ -1354,2 +1354,2 @@
+     private enum PrefillTile {
 -        case standard, compact, wide, deep, deep32
 +        case standard, compact, wide, deep, deep32, buffered32
-@@ -1358 +1358 @@
+@@ -1361,3 +1361,3 @@
+             case .compact: return 128
 -            case .deep, .deep32: return 256
 +            case .deep, .deep32, .buffered32: return 256
-@@ -1386,0 +1387,19 @@
-+    }
+             case .standard, .wide: return 64
+@@ -1391,2 +1391,21 @@
+     }
 +    inline void unpack_tile(device const uint *w, device const uchar *scales, float g,
 +                            threadgroup bfloat (*wTile)[BLOCK_K], int K, int k0,
 +                            uint tn, uint tid, uint tgsize) {
@@ -26,12 +29,15 @@
 +                wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
 +            }
 +        }
-@@ -1399,0 +1419,4 @@
++    }
+     // The final barrier also protects reuse of wTile by a second projection.
+@@ -1403,20 +1422,21 @@
+         for (int i = 0; i < acc.get_capacity(); ++i) acc[i] = 0.0f;
 +    #ifdef DOUBLE_BUFFER
 +        unpack_tile(w, scales, g, wTile, K, 0, tn, tid, tgsize);
 +        threadgroup_barrier(mem_flags::mem_threadgroup);
 +    #endif
-@@ -1401,14 +1424,11 @@
+         for (int k0 = 0; k0 < K; k0 += bk) {
 -            constexpr uint blocksPerRow = bk / 16;
 -            for (uint block = tid; block < s * blocksPerRow; block += tgsize) {
 -                uint r = block / blocksPerRow;
@@ -57,21 +63,29 @@
 +                unpack_tile(w, scales, g, wTile + (1 - slot) * s, K, k0 + bk, tn, tid, tgsize);
 +        #else
 +            unpack_tile(w, scales, g, wTile, K, k0, tn, tid, tgsize);
-@@ -1416 +1435,0 @@
+             threadgroup_barrier(mem_flags::mem_threadgroup);
 -            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
-@@ -1417,0 +1437 @@
+             if (active) op.run(a, b, acc);
 +        #endif
-@@ -1455,0 +1476,3 @@
+             threadgroup_barrier(mem_flags::mem_threadgroup);
+@@ -1459,3 +1479,7 @@
+         const uint tm = active ? tile : 0;
 +    #ifdef DOUBLE_BUFFER
 +        threadgroup bfloat wTile[2 * s][bk];
 +    #else
-@@ -1456,0 +1480 @@
+         threadgroup bfloat wTile[s][bk];
 +    #endif
-@@ -1488,0 +1513 @@
+         auto acc = project_tile(w, scales, gscale[0], A, wTile, K, tm, tn, tid, tgsize, active);
+@@ -1492,2 +1516,3 @@
+         let source = (swiglu ? "#define FUSE_SWIGLU\n" : "")
 +            + (tile == .buffered32 ? "#define DOUBLE_BUFFER\n" : "")
-@@ -1521,0 +1547 @@
+             + "#define QUERY_ROWS \(tile.rows)\n#define BLOCK_K \(tile.blockK)\n"
+@@ -1525,2 +1550,3 @@
+         let wide = apple10 && mp.isMultiple(of: 64)
 +        let down = linear.cols == 7680 && linear.rows == 2048 && swigluUp == nil
-@@ -1531 +1557,7 @@
+         let tile: PrefillTile
+@@ -1534,3 +1560,9 @@
+             tile = linear.cols.isMultiple(of: 256) ? .deep : .wide
 -            simdGroups = 4
 +            simdGroups = mp == 256 && down ? 2 : 4
 +        } else if apple10 && down && (320...480).contains(mp) && mp != 384
@@ -80,3 +94,4 @@
 +            // bands of 32-row tiles. Fifteen tiles split evenly into three.
 +            tile = .buffered32
 +            simdGroups = mp == 480 ? 5 : (mp / 32 + 1) / 2
+         } else if apple10 && linear.cols.isMultiple(of: 256) && (96...480).contains(mp) && mp != 128 {

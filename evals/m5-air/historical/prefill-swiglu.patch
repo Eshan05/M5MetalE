@@ -92,7 +92,7 @@
 -    #else
 @@ -1434 +1386,0 @@
 -    #endif
-@@ -1457,11 +1409,23 @@
+@@ -1457,12 +1409,28 @@
 -        auto acc = project_tile(w, scales, gscale[0], A, wTile, K, tm, tn, tid, tgsize, active);
 -    #ifdef FUSE_SWIGLU
 -        auto up = project_tile(w3, scales3, gscale3[0], A, wTile, K, tm, tn, tid, tgsize, active);
@@ -127,7 +127,7 @@
 +                    wTile[r][offset + j] = bfloat(kE2M1[(first >> (4 * j)) & 0xFu] * sc);
 +                    wTile[r][offset + 8 + j] = bfloat(kE2M1[(second >> (4 * j)) & 0xFu] * sc);
 +                }
-@@ -1468,0 +1433,4 @@
+             }
 +            threadgroup_barrier(mem_flags::mem_threadgroup);
 +            auto a = tensor(A + tm * M * K + k0, dextents<int, 2>{bk, M}, array<int, 2>{1, K});
 +            if (active) op.run(a, b, acc);

@@ -17,18 +17,19 @@ cp -R Package.swift Sources "$w/build/"
 # Restore the pre-integration encoder for the original prototype comparison.
 (cd "$w/build" && git apply --directory=Sources/MetalEngine --unidiff-zero "$e/../historical/streaming-audio.patch" &&
   mv "${a%/*}/AudioStream.swift" "${a%/*}/TranscriptionStream.swift" "$w/")
-b="$w/build/.build/release"
 build_engine() {
+  # Never link the patched encoder with objects from the control build.
+  b="$w/$1/release"
   # One LLVM codegen partition keeps the reference and patched builds
   # comparable under Swift 6.3.3. This does not change runtime thread count.
-  swift build --package-path "$w/build" -c release --target MetalEngine -Xswiftc -enable-testing -Xswiftc -num-threads -Xswiftc 1 -j 3
+  swift build --package-path "$w/build" --scratch-path "$w/$1" -c release --target MetalEngine -Xswiftc -enable-testing -Xswiftc -num-threads -Xswiftc 1 -j 3
   cp -R "$b/MetalEngine_MetalEngine.bundle" "$w/"
 }
 link_probe() {
   swiftc -O -swift-version 6 -I "$b/Modules" "$1" "$b"/MetalEngine.build/*.swift.o \
     -framework ImageIO -framework CoreGraphics -o "$w/$2"
 }
-build_engine
+build_engine control
 swiftc -O "$e/Cooperative.swift" -o "$w/coop"
 "$w/coop" > "$w/cooperative.txt"
 python3 -B "$e/cooperative.py" "$w"
@@ -43,7 +44,7 @@ link_probe "$e/audio/Oracle.swift" oracle
 "$w/oracle" evals/m5-air/repro/fixtures/*.wav > "$w/audio/oracle.txt"
 cmp "$e/audio/oracle.txt" "$w/audio/oracle.txt"
 (cd "$w/build" && git apply "$e/audio/history.patch" && cat "$e/audio/Stream.swift" >> "$a")
-build_engine
+build_engine patched
 link_probe "$e/audio/Check.swift" audio-check
 "$w/audio-check" "$w/audio/oracle.txt" > "$w/audio/parity.csv"
 "$w/audio-check" "$w/audio/oracle.txt" --time > "$w/audio/times.csv"

@@ -76,10 +76,12 @@
 +
 +    private func hardwareFrames(onPair: (([[UInt8]]) -> Void)? = nil, resize: (CGImage) throws -> [UInt8]) throws -> [[UInt8]] {
 +        var sent = 0
-@@ -193,0 +214,6 @@
+@@ -194,2 +214,8 @@
+             result[pts] = try resize(image)
 +            while let onPair, sent < times.count,
 +                  let a = result[times[sent].seconds],
 +                  let b = result[times[min(sent+1,times.count-1)].seconds] {
 +                onPair([a,b])
 +                sent += 2
 +            }
+         }
