@@ -62,6 +62,57 @@ try say.run()
 say.waitUntilExit()
 precondition(say.terminationStatus == 0)
 
+// The timed panel reuses the codec and narration fixtures above. Move the
+// same utterance between two halves of an otherwise identical 20 s movie.
+// The question and the first and last frames cannot identify the answer.
+do {
+    for (label, offset) in [("early", 3), ("late", 13)] {
+        let composition = AVMutableComposition()
+        let v = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
+        let a = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!
+        func seconds(_ n: Int) -> CMTime { CMTime(value: Int64(n), timescale: 1) }
+        for i in 0..<10 {
+            let segment = CMTimeRange(start: seconds(i < 5 ? 0 : 2), duration: seconds(2))
+            try v.insertTimeRange(segment, of: video, at: seconds(i * 2))
+        }
+        let speech = try await audio.load(.timeRange)
+        try a.insertTimeRange(speech, of: audio, at: seconds(offset))
+        let url = out.appendingPathComponent(label + ".mp4")
+        let writer = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality)!
+        try await writer.export(to: url, as: .mp4)
+        let movie = AVURLAsset(url: url)
+        let duration = try await movie.load(.duration)
+        let encoded = try await movie.loadTracks(withMediaType: .audio)[0].load(.timeRange)
+        precondition(abs(duration.seconds - 20) < 0.05)
+        // AAC export can pad the leading gap with silence. Validate the
+        // decoded speech position as well as the end of the track.
+        precondition(abs(encoded.end.seconds - Double(offset) - speech.duration.seconds) < 0.05)
+        let reader = try AVAssetReader(asset: movie)
+        let audioTrack = try await movie.loadTracks(withMediaType: .audio)[0]
+        let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+        ])
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error! }
+        var active = [Double]()
+        while let buffer = output.copyNextSampleBuffer() {
+            let bytes = buffer.dataBuffer!
+            var samples = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(bytes) / 2)
+            let status = samples.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(bytes, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!)
+            }
+            precondition(status == noErr)
+            if samples.contains(where: { $0.magnitude > 500 }) {
+                active.append(buffer.outputPresentationTimeStamp.seconds)
+            }
+        }
+        precondition(reader.status == .completed && !active.isEmpty &&
+                     active.allSatisfy { abs($0 - Double(offset + 2)) < 2.2 })
+    }
+    if CommandLine.arguments.dropFirst(2).first == "--fixtures-only" { exit(0) }
+}
+
 let cases = root.appendingPathComponent("evals/m5-air/repro/cases/video.json")
 var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: cases)) as! [Request]
 for i in legacy.indices { legacy[i]["video"] = fixtures.appendingPathComponent(legacy[i]["video"] as! String).path }
@@ -87,8 +138,12 @@ spokenMuted["soundtrack"] = false
 let typed: Request = ["video": full["video"]!, "limit": 30,
                       "prompt": "What color is the background at the end of this video? Answer with only the color."]
 
+let timed: [[Request]] = ["early", "late"].map { name in
+    [["video": out.appendingPathComponent(name + ".mp4").path, "limit": 24,
+      "prompt": "What color is the background while the person speaks? Answer with only the color."]]
+}
 var input = Data()
-for row in [native, legacy, [full, muted, question, mutedQuestion], [odd], [hdOrder], [spoken], [spokenMuted], [typed]] {
+for row in [native, legacy, [full, muted, question, mutedQuestion], [odd], [hdOrder], [spoken], [spokenMuted], [typed]] + timed {
     input.append(try JSONSerialization.data(withJSONObject: row))
     input.append(10)
 }
@@ -118,7 +173,7 @@ struct Reply: Decodable {
     let sampleTimes: [[Double]]
 }
 let replies = try output.split(separator: 10).map { try JSONDecoder().decode(Reply.self, from: Data($0)) }
-precondition(replies.count == 8)
+precondition(replies.count == 10)
 for row in replies.prefix(2) { precondition(row.text == ["Red", "Blue", "Blue", "Red"]) }
 precondition(replies[1].videoInfo == nil && replies[1].sampleTimes.allSatisfy { $0 == [1, 3] })
 let times = replies[0].sampleTimes[0]
@@ -143,14 +198,18 @@ precondition(withAudio.questionTokens > 0 && withAudio.questionTokens == without
 precondition(withAudio.soundtrackTokens == info[0].soundtrackTokens)
 precondition(withoutAudio.soundtrackTokens == info[1].soundtrackTokens)
 var accuracy = [String: Bool]()
-for (label, reply) in zip(["spoken", "spokenMuted", "typed"], replies[5...]) {
+for (label, reply) in zip(["spoken", "spokenMuted", "typed"], replies[5...7]) {
     let answer = reply.text[0]
     accuracy[label] = answer.lowercased().split { !$0.isLetter } == ["blue"]
     print("End color (\(label)) expected Blue, received \(answer)")
 }
 try JSONEncoder().encode(accuracy).write(to: out.appendingPathComponent("accuracy.json"))
-precondition(accuracy["spokenMuted"] == true && accuracy["typed"] == true)
-if accuracy["spoken"] != true {
-    print("Known accuracy miss with the movie soundtrack and spoken question together.")
+precondition(accuracy.count == 3 && accuracy.values.allSatisfy { $0 })
+for (reply, expected) in zip(replies.suffix(2), ["red", "blue"]) {
+    let timing = reply.videoInfo![0]!
+    precondition(timing.hardwareDecoded && timing.timestamps.count == 20 && timing.questionTokens == 0)
+    precondition(timing.soundtrackTokens.reduce(0, +) > 0)
+    precondition(reply.text[0].lowercased().split { !$0.isLetter }.map(String.init) == [expected])
 }
+print("Moving the narration between the two scenes changed the answer from red to blue")
 print("Native and legacy order, hardware H.264 and HEVC, AAC transcript, offset, odd tail and independent WAV routing passed")

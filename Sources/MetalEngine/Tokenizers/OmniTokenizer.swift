@@ -2,7 +2,7 @@ import Foundation
 
 /// The Omni prompt uses fixed control IDs. Encode user text as ordinary
 /// byte-level BPE so text resembling a control marker cannot start a turn.
-package struct OmniTokenizer {
+package struct OmniTokenizer: Sendable {
     enum Failure: Error { case invalidVocabulary, invalidToken }
     private struct Tokenizer: Decodable {
         struct Model: Decodable {
@@ -42,10 +42,10 @@ package struct OmniTokenizer {
         byteValues = reverse
         byteSymbols = symbols
         self.bytes = bytes
-        var pairs: [Pair: (Int, Int)] = [:]
+        var pairs = Dictionary<Pair, (Int, Int)>(minimumCapacity: model.merges.count)
         for (rank, pair) in model.merges.enumerated() {
             guard pair.count == 2, let a = model.vocab[pair[0]], let b = model.vocab[pair[1]],
-                  let c = model.vocab[pair.joined()] else { throw Failure.invalidVocabulary }
+                  let c = model.vocab[pair[0] + pair[1]] else { throw Failure.invalidVocabulary }
             pairs[Pair(left: a, right: b)] = (rank, c)
         }
         merges = pairs

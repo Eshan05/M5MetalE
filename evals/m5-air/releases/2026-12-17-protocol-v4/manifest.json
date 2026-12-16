@@ -1,0 +1,14 @@
+{
+  "run": "protocol-v4-1797438312671/reference-02",
+  "sourceCommit": "1c577a43d8c43d961f2dd68e80f45937f882edde",
+  "protocol": 4,
+  "tier": "release",
+  "status": "passed",
+  "workerSHA256": "0d31b5cacd3f3d90e095c64c83048665091870e04f51bfe578b2139369a44706",
+  "archiveSHA256": "66d6670e5ebb81bb1120ceec2a7dab3767bd33ac31cc2bfea20375c8b609ab0e",
+  "artifacts": {
+    "summary.md": "195cdece07e0d2728af8b69598dcfe6f89cbe9af99780e4be72d4520ae7939e9",
+    "measurements.md": "fabbeead23cc7e034495ac92505650d4a4ede9330477a80f005db7be05bbb907",
+    "comparison.svg": "0e72a0f0f648a12552e0836caa70d3494e5c84d962509d1d2225cf401dd79fdd"
+  }
+}

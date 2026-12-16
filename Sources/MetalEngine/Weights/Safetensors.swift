@@ -74,7 +74,7 @@ public final class SafetensorsFile {
 }
 
 /// Resolves tensor names to blob files through an Ollama manifest.
-public struct OllamaModel {
+public struct OllamaModel: Sendable {
     public let manifestURL: URL
     public let tensorURLs: [String: URL]
 

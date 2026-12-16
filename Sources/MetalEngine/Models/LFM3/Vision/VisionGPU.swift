@@ -604,16 +604,48 @@ public final class LFM3VisionGPUModel {
 
     // MARK: - Forward
 
+    /// Resolve the actual graph's weights, pipelines and scratch on first
+    /// use while VideoToolbox decodes. Discard the recording without submitting
+    /// GPU work. No dummy input is ever evaluated or added to the cache.
+    package func prepareVideo(height: Int, width: Int) throws -> MTLResidencySet? {
+        guard weightCache.isEmpty else { return nil }
+        guard height > 0, width > 0, height <= patchLimit / width else {
+            throw MetalEngineError.imagePatchLimitExceeded(patchLimit)
+        }
+        guard let placeholder = ctx.device.makeBuffer(length: height * width * 1536 * 4, options: .storageModeShared)
+            else { throw MetalEngineError.commandBufferFailed }
+        try ctx.beginBatch()
+        defer { ctx.discardBatch() }
+        _ = try encode(placeholder, height: height, width: width)
+        // Ask Metal to page in the mapped weights during frame decoding.
+        // The caller holds this hint through the last pair, including errors.
+        let desc = MTLResidencySetDescriptor()
+        desc.initialCapacity = weightCache.count
+        if let weights = try? ctx.device.makeResidencySet(descriptor: desc) {
+            for weight in weightCache.values { weights.addAllocation(weight.buffer) }
+            weights.commit()
+            weights.requestResidency()
+            return weights
+        }
+        return nil
+    }
+
     public func forward(pixels: [Float], height: Int, width: Int) throws -> [Float] {
         let n = height * width
-        let d = config.hidden
         precondition(pixels.count == n * 1536)
         let limit = patchLimit
         guard n <= limit else { throw MetalEngineError.imagePatchLimitExceeded(limit) }
-        scratchIndex = 0
         try ctx.beginBatch()
         defer { ctx.discardBatch() }
-        let pixelBuffer = try buffer(pixels)
+        let y = try encode(buffer(pixels), height: height, width: width)
+        lastGPUSeconds = try ctx.endBatch()
+        return read(y, count: n / 4 * 2048)
+    }
+
+    private func encode(_ pixelBuffer: MTLBuffer, height: Int, width: Int) throws -> MTLBuffer {
+        let n = height * width
+        let d = config.hidden
+        scratchIndex = 0
         // Only the residual survives between layers. Reserve its slot first
         // so the serial encoder can reuse patchifier storage in layer zero.
         let x = try scratch(n * d)
@@ -645,7 +677,6 @@ public final class LFM3VisionGPUModel {
         let act = try scratch(merged * 4096)
         try run("gelu", buffers: [(y, 0), (act, 1)], threads: merged * 4096)
         y = try linear(act, tokens: merged, cols: 4096, rows: 2048, p + "linear_2.weight")
-        lastGPUSeconds = try ctx.endBatch()
-        return read(y, count: merged * 2048)
+        return y
     }
 }

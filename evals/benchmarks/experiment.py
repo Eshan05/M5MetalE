@@ -112,12 +112,14 @@ def prepare(tier, out, temp, info, baseline):
     llama = llama_config() if strict else None
     if llama:
         run_info.update(llamaBinary=artifacts.digest(llama.server), gguf=artifacts.GGUF, projector=artifacts.PROJECTOR)
-    return work, tasks, plan, run_info, previous, conditions, llama, reserve
+    from video_panel import prepare as prepare_video
+    movies = prepare_video(out, baseline, previous) if tier != "smoke" else None
+    return work, tasks, plan, run_info, previous, conditions, llama, reserve, movies
 
 
 def run(tier, out, info, prepared):
     directory = out / "diagnostics"
-    work, tasks, plan, run_info, previous, conditions, llama, reserve = prepared
+    work, tasks, plan, run_info, previous, conditions, llama, reserve, movies = prepared
     config = TIERS[tier]
     strict = tier == "release"
     stages = []
@@ -173,6 +175,10 @@ def run(tier, out, info, prepared):
     extra["http"] = diagnostics.concurrency(directory, config.concurrency)
     conditions.read()
     done("concurrency")
+    if tier != "smoke":
+        from video_panel import measure_panel
+        extra["nativeVideo"] = measure_panel(tier, movies, out, conditions, channel)
+        done("native-video")
     if strict:
         from bench_protocol import PRIMARY, orders, SEED
         extra["holdout"] = []

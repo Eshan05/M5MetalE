@@ -492,8 +492,29 @@ public final class LFM3AudioEncoder {
         return (try work.output(), try otherResult.get())
     }
 
+    // Kept throwing so parity checks exercise Metal directly, without fallback.
+    func encodeWholeClip(_ features: [Float], frames: Int, using gpu: AudioTensorOps) throws -> (values: [Float], tokens: Int) {
+        let h = try gpu.wholeClip(features, frames: frames, kinds: config.layerTypes, tensor: tensor)
+        return try project(h, tokens: (frames + 7) / 8)
+    }
+
     /// Encodes [mel, frames] features into [tokens, 2048] decoder embeddings.
     public func forward(features: [Float], melBins: Int, frames: Int) throws -> (values: [Float], tokens: Int) {
+        // Complete clips can keep the encoder residual on the GPU. The
+        // parallel image path and stateful chunks have different scheduling.
+        if canUseTensorOps, (121...2048).contains(frames), melBins == 128,
+           config.hidden == 768, config.convChannels == 256, config.convKernel == 3,
+           config.heads == 8, config.kvHeads == 4, config.headDim == 96,
+           config.slidingWindow == 32, config.eps == 1e-5, config.ropeTheta == 1e6,
+           config.layerTypes == Config().layerTypes {
+            do {
+                let gpu = try tensorOps ?? AudioTensorOps(store: store)
+                tensorOps = gpu
+                return try encodeWholeClip(features, frames: frames, using: gpu)
+            } catch {
+                disableAccelerator()
+            }
+        }
         let downsampled = try downsample(features, melBins: melBins, frames: frames)
         // Keep short clips on the low-overhead CPU path. The measured Metal
         // path covers 64 to 256 encoder tokens, independent of transcript or prompt.
@@ -548,7 +569,11 @@ public final class LFM3AudioEncoder {
                 ?? mlp(ffnIn, tokens: tokens, prefix)
             for j in 0..<(tokens * d) { h[j] += ffn[j] }
         }
-        h = try rms(h, Self.encoderPrefix + "embedding_norm.weight")
+        return try project(h, tokens: tokens)
+    }
+
+    private func project(_ encoded: [Float], tokens: Int) throws -> (values: [Float], tokens: Int) {
+        var h = try rms(encoded, Self.encoderPrefix + "embedding_norm.weight")
         let p = Self.projectorPrefix
         h = try layerNorm(h, weight: p + "layer_norm.weight", bias: p + "layer_norm.bias")
         h = try linear(h, tokens: tokens, p + "linear_1")

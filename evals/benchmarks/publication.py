@@ -39,6 +39,9 @@ def summarize(plan, run, rows, extra, checks, prior=None):
                 raise ValueError("Invalid sampler calibration")
     result = analyze(plan, rows)
     diagnostics(result, extra, plan["tier"])
+    if plan["tier"] != "smoke":
+        from video_panel import include
+        include(result, extra["nativeVideo"], plan["tier"])
     checks = dict(checks)
     if plan["tier"] == "release":
         names = sorted(plan["holdout"])
@@ -86,6 +89,9 @@ def summarize(plan, run, rows, extra, checks, prior=None):
         for key, passed in prior["controls"].items():
             if key not in checks or (passed and not checks[key]):
                 failures.append(key)
+        old_video = prior.get("extra", {}).get("nativeVideo")
+        if old_video and old_video["cases"] != extra["nativeVideo"]["cases"]:
+            raise ValueError("Native video case definitions changed")
         jobs = {}
         for key, old in prior["metrics"].items():
             before = prior["samples"][key]
@@ -95,6 +101,12 @@ def summarize(plan, run, rows, extra, checks, prior=None):
             if not now or (len(now) != len(before) and not key.endswith("/successfulWallMS")):
                 failures.append(key)
                 continue
+            # AVFoundation can change MP4 metadata on each export. Keep the
+            # correctness gates, but never compare timings for different bytes.
+            if key.startswith("av-") and old_video:
+                from video_panel import same_inputs
+                if not same_inputs(key.split("/")[0], old_video, extra["nativeVideo"]):
+                    continue
             jobs[key] = (before, now, higher(key))
         changes = estimates(independent, jobs)
         for key, (before, now, _) in jobs.items():
@@ -143,6 +155,9 @@ def summary(snapshot):
     if snapshot["failures"]:
         result += ["### Correctness or coverage regressions", *["- " + k for k in snapshot["failures"]]]
     extra = snapshot["extra"]
+    if "nativeVideo" in extra:
+        from video_panel import report
+        result += report(snapshot)
     if "replay" in extra:
         replay = extra["replay"]
         result += ["", f"Forced replay · {len(replay['disagreements'])} disagreements in {replay['steps']} steps."]
@@ -276,7 +291,7 @@ def verify(out, archive, commit, prior=None, snapshot=None):
     extra, checks = evidence["extra"], evidence["controls"]
     tier = TIERS["release"]
     if (stages != ["package-and-controls", "fidelity", "calibration", "paired-matrix", "concurrency",
-                   "holdout", "speech", "endurance", "verified"]
+                   "native-video", "holdout", "speech", "endurance", "verified"]
             or len(extra["http"]["trials"]) != tier.concurrency
             or len(extra["endurance"]) != tier.endurance or any(len(s["minutes"]) != 15 for s in extra["endurance"])
             or len(extra["calibration"]["memorySampler"]) != 4

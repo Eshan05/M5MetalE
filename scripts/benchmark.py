@@ -76,6 +76,8 @@ def main():
                HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", PYTHONDONTWRITEBYTECODE="1",
                PYTHONUNBUFFERED="1", OLLAMA_NO_CLOUD="1", GIT_CEILING_DIRECTORIES=str(out),
                M5_COUNTERS="1", NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1")
+    # The standard protocol includes a freshly packed head in each worker's lifetime peak.
+    env.pop("METALENGINE_HEAD_CACHE", None)
     env.pop("METAL_CANDIDATE", None)
     if args.package:
         env["METAL_CANDIDATE"] = str(args.package.resolve(strict=True))

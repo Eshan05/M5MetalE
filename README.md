@@ -13,7 +13,7 @@
 </div>
 
 Run text, images, video and speech with Swift and custom Metal kernels tuned for the M5. MetalEngine reads weights directly from your Ollama model store and runs without an Ollama server.
-[Quick start](#quick-start) · [Benchmarks](#results-on-the-m5-air) · [API](docs/USAGE.md#local-text-api) · [OpenCode](agent/README.md) · [Architecture](#inside-the-engine)
+[Quick start](#quick-start) · [Latest benchmark report](evals/m5-air/releases/2026-12-17-protocol-v4/summary.md) · [Benchmarks](#results-on-the-m5-air) · [API](docs/USAGE.md#local-text-api) · [OpenCode](agent/README.md) · [Architecture](#inside-the-engine)
 
 - **32K text** · 97.5 tok/s after processing a 32,585-token code prompt in the original three-engine run.
 - **Concurrent HTTP** · 325.3 tok/s across four clients in one synchronized burst.

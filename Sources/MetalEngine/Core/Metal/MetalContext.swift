@@ -88,8 +88,8 @@ public final class MetalContext {
         let options = MTLCompileOptions()
         // Deterministic numerics first; revisit per-kernel if it costs speed.
         options.mathMode = .safe
-        if name == "nvfp4_gemv", projectionLayout == .fourRows {
-            options.preprocessorMacros = ["LFM_FOUR_ROWS": NSNumber(value: 1)]
+        if name == "nvfp4_gemv", device.supportsFamily(.apple10) {
+            options.preprocessorMacros = ["LFM_VECTOR_DOT": NSNumber(value: 1)]
         }
         if metal4, #available(macOS 26.0, *) { options.languageVersion = .version4_0 }
         let library = try device.makeLibrary(source: source, options: options)
@@ -128,6 +128,14 @@ public final class MetalContext {
     /// Gives Metal ownership of a private, page-aligned file mapping.
     /// Kernels bind at the returned offset and read only the tensor payload.
     func mappedTensor(url: URL, offset: Int, bytes: Int, alignment: Int) -> (buffer: MTLBuffer, offset: Int)? {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        return mappedTensor(fd: fd, offset: offset, bytes: bytes, alignment: alignment)
+    }
+
+    /// Multiple mappings can share a single opened snapshot across atomic file replacement.
+    func mappedTensor(fd: Int32, offset: Int, bytes: Int, alignment: Int) -> (buffer: MTLBuffer, offset: Int)? {
         guard offset >= 0, bytes > 0, offset.isMultiple(of: alignment) else { return nil }
         let (end, overflow) = offset.addingReportingOverflow(bytes)
         guard !overflow else { return nil }
@@ -137,9 +145,6 @@ public final class MetalContext {
         guard !roundingOverflow else { return nil }
         let length = rounded / page * page
 
-        let fd = open(url.path, O_RDONLY)
-        guard fd >= 0 else { return nil }
-        defer { close(fd) }
         var details = stat()
         guard fstat(fd, &details) == 0, details.st_size >= end,
               let address = mmap(nil, length, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, off_t(pageStart)),

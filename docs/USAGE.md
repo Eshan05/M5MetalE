@@ -26,6 +26,18 @@ The checkpoint must already be in the local Ollama store. If you need it, `ollam
 
 `./metal` runs from its own folder. It leaves Apple's `metal` compiler, your PATH and OpenCode configuration alone. If you build from source, rebuild after changing Swift or shader sources.
 
+### Reuse the packed output head
+
+By default the engine packs the NVFP4 output weights directly into shared Metal buffers at startup. It writes no head cache to disk.
+
+Use `METALENGINE_HEAD_CACHE=1 ./metal chat` to save the NVFP4 vocabulary projection between launches. The same setting works with `run` and `serve`. The first launch packs and writes the head, which costs extra time. Later launches validate and map it. Generation still uses the same weights and precision.
+
+- Caching is off by default. Unset the variable or set it to `0` to skip both reads and writes. BF16 output bypasses this cache.
+- The default location is `~/Library/Caches/MetalEngine/heads`. An absolute directory path instead of `1` selects a private cache location. Allow about 147 MB per LFM3 Omni checkpoint. Entries contain derived model weights only. Handle them like the original checkpoint.
+- Removing an entry is safe. A missing or invalid entry is rebuilt. An unavailable directory leaves the ordinary in-memory path working.
+
+After a release build, `python3 -B evals/m5-air/head_cache.py` compares fresh workers with caching off and on, then checks recovery from damaged entries in a temporary directory.
+
 ### Experimental M5 options
 
 - **Four-row projections** are available with `./metal chat --four-rows` on M5. [Paired 32K trials](../evals/m5-air/energy/fused.md) measured 5.3% higher pooled throughput and 5.1% less device GPU energy per token. The effect on p95 varied. A subsequent [unpacking change](../evals/m5-air/energy/fused.md#packed-weight-unpacking) gained 6.0% in separate short paired tests against the previous four-row implementation. At 32K the [same updated build](../evals/m5-air/energy/fused.md#higher-power-replay-of-the-same-build) averaged **85.93 tok/s** over 15 minutes from a nominal thermal start and **55.84 tok/s** from a warm start. Its fastest full reply reached 98.61 tok/s. Keep the default for ordinary use.
@@ -62,8 +74,10 @@ Requests with a browser origin are rejected. Send complete history for follow-up
 `./metal serve` admits up to four independent requests and queues up to 16
 more. Each has private KV and convolution state. The default reports zero
 cached prompt tokens. The language model advances active replies together,
-then takes one prompt slice in rotation. The slice limit is 512 tokens
-when idle and 256 while replies are streaming. Closing the client connection
+then takes one turn preparing a queued prompt. Each slice holds up to 512
+tokens. While a reply is streaming, slices over 256 tokens run in three
+groups of eight layers. Each request keeps its intermediate state between
+turns. Closing the client connection
 cancels its work at a scheduling boundary. Slow readers have bounded output
 queues. When one fills, the server ends that stream. Treat a missing
 `[DONE]` as an interrupted response.
@@ -221,7 +235,13 @@ decoder state. [Replay and memory measurements](../evals/m5-air/features/).
 
 Omit `frames` to use native LFM3-Omni video. The first audio track plays
 the role of the soundtrack. A separate `wave` follows the movie as a spoken
-question. Set `soundtrack` to `false` to mute only the movie.
+question in its own user turn when the movie has a soundtrack. Set
+`soundtrack` to `false` to mute only the movie.
+
+For a typed question, the engine can add an approximate time range for
+an isolated sound after at least one second of quiet. The estimate uses
+quarter-second audio levels and also responds to music and noise. It
+preserves the full audio and skips the hint if context space is tight.
 
 ```json
 [{"video":"clip.mp4","prompt":"What happens just after the bell rings?"}]

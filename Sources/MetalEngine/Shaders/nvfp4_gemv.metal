@@ -293,25 +293,19 @@ inline float scaledBlock(uchar value, float global) {
     return float(as_type<half>(bits)) * (global * 0x1p22f);
 }
 
-inline float wordDot(uint word, float4 lo, float4 hi) {
-    return dot(unpackE2M1Scaled(word), lo) + dot(unpackE2M1Scaled(word >> 16), hi);
-}
-
 // Align two E2M1 nibbles per lane, one from each half of the word.
 // Keep both signs in place and shift the magnitudes to binary16 bits 9...11.
 // Regroup the halves before the dots to preserve the original FP32 sum order.
-template <bool UsePairs>
-inline float projectionWordDot(uint word, float4 lo, float4 hi) {
-#if defined(LFM_FOUR_ROWS)
-    if (UsePairs) {
-        const uint4 v = uint4(word) << uint4(12, 8, 4, 0);
-        const uint4 bits = ((v >> 3) & 0x0e000e00u) | (v & 0x80008000u);
-        const half2 a = as_type<half2>(bits.x), b = as_type<half2>(bits.y);
-        const half2 c = as_type<half2>(bits.z), d = as_type<half2>(bits.w);
-        return dot(float4(a.x, b.x, c.x, d.x), lo) + dot(float4(a.y, b.y, c.y, d.y), hi);
-    }
+inline float wordDot(uint word, float4 lo, float4 hi) {
+#if defined(LFM_VECTOR_DOT)
+    const uint4 v = uint4(word) << uint4(12, 8, 4, 0);
+    const uint4 bits = ((v >> 3) & 0x0e000e00u) | (v & 0x80008000u);
+    const half2 a = as_type<half2>(bits.x), b = as_type<half2>(bits.y);
+    const half2 c = as_type<half2>(bits.z), d = as_type<half2>(bits.w);
+    return dot(float4(a.x, b.x, c.x, d.x), lo) + dot(float4(a.y, b.y, c.y, d.y), hi);
+#else
+    return dot(unpackE2M1Scaled(word), lo) + dot(unpackE2M1Scaled(word >> 16), hi);
 #endif
-    return wordDot(word, lo, hi);
 }
 
 template <uint RowsPerSIMD>
@@ -333,8 +327,8 @@ inline void simdDequantGEMV(
             if (base + r < rows) {
                 const uint offset = (base + r) * blocks + b;
                 const uint2 word = w[offset];
-                const float product = projectionWordDot<RowsPerSIMD == 4>(word.x, x0, x1)
-                                    + projectionWordDot<RowsPerSIMD == 4>(word.y, x2, x3);
+                const float product = wordDot(word.x, x0, x1)
+                                    + wordDot(word.y, x2, x3);
                 sums[r] += product * (scaledBlock(scales[offset], global));
             }
         }
@@ -431,9 +425,9 @@ kernel void gemv_nvfp4_swiglu_pair(device const uint2 *wA [[buffer(0)]],
             const uint offset = (base + j) * blocks + block;
             const uint2 wa = wA[offset];
             const uint2 wb = wB[offset];
-            a[j] += (projectionWordDot<true>(wa.x, x0, x1) + projectionWordDot<true>(wa.y, x2, x3))
+            a[j] += (wordDot(wa.x, x0, x1) + wordDot(wa.y, x2, x3))
                     * scaledBlock(sA[offset], gA[0]);
-            b[j] += (projectionWordDot<true>(wb.x, x0, x1) + projectionWordDot<true>(wb.y, x2, x3))
+            b[j] += (wordDot(wb.x, x0, x1) + wordDot(wb.y, x2, x3))
                     * scaledBlock(sB[offset], gB[0]);
         }
     }

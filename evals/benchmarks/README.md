@@ -62,7 +62,22 @@ Open `summary.md` for the current value, the change from the selected prior run 
 - `plan.json` records the intended coverage. `completed.json` records finished stages. A failed process or missing passing `snapshot.json` means the run cannot serve as a baseline. Inspect the stage logs and raw JSONL locally. Keep archives, prompts, answers, recordings and worker logs private.
 - [Published checks](published.py) validate the historical README tables and headline figures against saved observations. CI checks the [chart data](../m5-air/charts.py) and flags source drift. Refresh claims only from a reviewed release report. An offline pass establishes consistency with the archive only.
 
-All measured tiers run the [native video check](../multimodal/video.swift) with the Samantha system voice, verify H.264 and HEVC hardware decoding, and record three end-color answers in the snapshot. A known missed answer appears under Unmet checks. Once an answer passes, losing it against that baseline fails the comparison. The [Apple Speech and Dictation comparison](../multimodal/listen-latency.md#optional-apple-controls) is optional because it depends on installed locale assets.
+All measured tiers run the [native video check](../multimodal/video.swift) with the Samantha system voice, verify H.264 and HEVC hardware decoding, and record three end-color answers in the snapshot. The check requires all three end-color answers and verifies that moving the same speech between two scenes changes the answer. The timed panel scores each case separately. The [Apple Speech and Dictation comparison](../multimodal/listen-latency.md#optional-apple-controls) is optional because it depends on installed locale assets.
+
+## Native video with audio
+
+The [timed video panel](video_panel.py) supplements the four silent comparisons in protocol v4. Regression runs two rounds (16 requests), release runs ten (80 requests) and smoke retains the original routing checks. Each request uses a fresh worker after a text warmup. The summary reports complete response latency, peak worker memory, device energy and answer counts. A buffered video reply has no client-observed first-token time.
+
+| Case | Test |
+|---|---|
+| `av-transcript` | Transcribe the embedded narration in a four-second H.264 movie. |
+| `av-typed`, `av-spoken`, `av-muted` | Ask about the final background color by text, by WAV with narration, then by WAV with the movie muted. |
+| `av-order-hd` | Identify both colors in order in a 1080p HEVC movie with audio. |
+| `av-early`, `av-late` | Identify the color during speech. The same 20-second scene changes from red to blue at 10 seconds. The same utterance starts at 3 or 13 seconds. |
+
+MetalEngine must report hardware decoding, ordered frame-pair timestamps and the expected soundtrack and question routing. Only `av-muted` also runs on MLX-VLM. Its adapter reads frames, timestamps and a separate WAV, omitting embedded audio. The current Ollama and llama.cpp adapters have no matching movie path. Transcription and order require the exact normalized words. Color answers require a single matching color. A scored miss stays in the latency distribution. Losing prior correct answers fails comparison.
+
+The Swift generator uses the pinned movie and speech clip plus macOS Samantha. Keep `video-fixtures/` beside the local snapshot for byte-identical reruns. With only the snapshot, the runner regenerates the files and skips cross-build timing deltas for any changed media hashes. Prior v4 snapshots without these cases establish no native video timing comparison. Sanitized trials and hashes travel in `diagnostic-trials.json`. Keep generated media and raw replies local.
 
 ## Full coverage
 

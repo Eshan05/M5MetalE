@@ -34,6 +34,29 @@ struct NativeVideo {
         }
     }
 
+    // An isolated burst after a quiet lead-in can otherwise be hard to
+    // locate among many silent audio tokens. Report approximate sound timing,
+    // never a speech classification. Preserve every original audio token.
+    var soundInterval: String? {
+        let rate = LFM3AudioFrontend.sampleRate
+        guard samples.count > rate else { return nil }
+        let width = rate / 4
+        let power = stride(from: 0, to: samples.count, by: width).map { start in
+            samples[start..<min(start + width, samples.count)].reduce(Float.zero) { $0 + $1 * $1 }
+        }
+        let threshold = max((power.max() ?? 0) * 0.001, Float(width) * 1e-8)
+        guard let start = power.firstIndex(where: { $0 > threshold }), start >= 4,
+              let end = power.lastIndex(where: { $0 > threshold }), end > start else { return nil }
+        var quiet = 0
+        for bin in power[start...end] {
+            quiet = bin > threshold ? 0 : quiet + 1
+            if quiet >= 4 { return nil }
+        }
+        return String(format: "\nAudible movie sound from %.2f to %.2f seconds.\n",
+                      locale: Locale(identifier: "en_US_POSIX"), Double(start) / 4,
+                      Double(min(samples.count, (end + 1) * width)) / Double(rate))
+    }
+
     func audioRanges(tokens: Int) -> [Range<Int>] {
         let stride = Double(LFM3AudioFrontend.hopLength * LFM3AudioFrontend.encoderStride)
             / Double(LFM3AudioFrontend.sampleRate)
@@ -133,14 +156,18 @@ struct NativeVideo {
         return pcm
     }
 
-    @MainActor func frames(width: Int, height: Int) async throws -> (rgb: [[UInt8]], hardware: Bool) {
+    typealias FramePair = (first: [UInt8], second: [UInt8])
+
+    func frames(width: Int, height: Int, preview: AsyncStream<FramePair>.Continuation?) async throws
+        -> (rgb: [[UInt8]], hardware: Bool) {
+        defer { preview?.finish() }
         func resize(_ image: CGImage) throws -> [UInt8] {
             let rgb = try LFM3ImagePreprocess.decodeRGB(image)
             return LFM3ImagePreprocess.resizeBicubic(rgb.rgb, width: rgb.width, height: rgb.height,
                                                     targetWidth: width, targetHeight: height)
         }
         do {
-            return (try hardwareFrames(resize: resize), true)
+            return (try hardwareFrames(preview: preview, resize: resize), true)
         } catch Failure.cannotDecodeVideo {
             // Unsupported codecs or stream changes. Never report unverified acceleration.
             let generator = AVAssetImageGenerator(asset: asset)
@@ -149,6 +176,7 @@ struct NativeVideo {
             generator.requestedTimeToleranceBefore = .zero
             var rgb = [[UInt8]]()
             for time in times {
+                try Task.checkCancellation()
                 let (image, _) = try await generator.image(at: time)
                 rgb.append(try resize(image))
             }
@@ -162,13 +190,16 @@ struct NativeVideo {
         var image: CVPixelBuffer?
     }
 
-    private func hardwareFrames(resize: (CGImage) throws -> [UInt8]) throws -> [[UInt8]] {
+    private func hardwareFrames(preview: AsyncStream<FramePair>.Continuation?,
+                                resize: (CGImage) throws -> [UInt8]) throws -> [[UInt8]] {
         let wanted = Set(times.map(\.seconds))
         var result = [Double: [UInt8]]()
+        var firstPair = preview
         let context = CIContext(options: [.cacheIntermediates: false])
         var session: VTDecompressionSession?
         defer { if let session { VTDecompressionSessionInvalidate(session) } }
         try Self.read(asset, track: track) { sample in
+            try Task.checkCancellation()
             if session == nil {
                 let spec = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
                 guard let format = sample.formatDescription,
@@ -192,6 +223,13 @@ struct NativeVideo {
             let ci = CIImage(cvPixelBuffer: buffer).transformed(by: flip.concatenating(transform).concatenating(flip))
             guard let image = context.createCGImage(ci, from: ci.extent) else { throw Failure.cannotDecodeVideo }
             result[pts] = try resize(image)
+            // A sample can arrive out of display order. Only issue the first
+            // complete timestamp pair, keeping speculative work bounded.
+            if let pending = firstPair, times.count > 2,
+               let a = result[times[0].seconds], let b = result[times[1].seconds] {
+                pending.yield((a, b))
+                firstPair = nil
+            }
         }
         guard let session, result.count == wanted.count else { throw Failure.cannotDecodeVideo }
         var hardware: CFTypeRef?

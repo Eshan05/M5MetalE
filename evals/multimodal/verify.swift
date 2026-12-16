@@ -148,6 +148,45 @@ try checkSpeechScreen()
         let end = ids.firstIndex(of: 124900)!
         return [124894] + Array(ids[(end+2)..<(ids.count-1)])
     }
+    // Intermediate admission slices skip the last FFN. Compare every logit
+    // after two slices against the same boundaries with both FFNs evaluated.
+    let ids = (0..<549).map { ($0 * 137 + 42) % 10000 }
+    let sliced = try LFM3Session(engine: model, maxContext: ids.count, fullAttentionCache: precision)
+    let fullPass = try LFM3Session(engine: model, maxContext: ids.count, fullAttentionCache: precision)
+    for start in [0, 256] {
+        let output = try model.admitSlice(ids, media: nil, session: sliced, budget: 256, suppressing: [])
+        precondition(output == nil && sliced.length == start + 256)
+        _ = try model.forward(tokenIDs: Array(ids[start..<(start + 256)]), session: fullPass, argmaxOnly: true)
+    }
+    let suffix = Array(ids.dropFirst(512))
+    let expectedLogits = try model.forward(tokenIDs: suffix, session: fullPass)
+    let actualLogits = try model.forward(tokenIDs: suffix, session: sliced)
+    precondition(actualLogits == expectedLogits && actualLogits.allSatisfy(\.isFinite),
+                 "partial admission changed downstream logits")
+
+    // Interleave two prompts with different inputs. Force scratch reuse
+    // between every layer group and verify every logit after resumption.
+    let plain = try LFM3Session(engine: model, maxContext: ids.count, fullAttentionCache: precision)
+    let staged = try LFM3Session(engine: model, maxContext: ids.count, fullAttentionCache: precision)
+    let other = try LFM3Session(engine: model, maxContext: ids.count, fullAttentionCache: precision)
+    let media = MediaFeatures(startRow: 255, rows: 3, values: Array(repeating: 0.125, count: 3 * 2048))
+    let progress = LFM3GPUModel.AdmissionProgress(), second = LFM3GPUModel.AdmissionProgress()
+    for turn in 1...3 {
+        let a = try model.admitSlice(ids, media: media, session: staged, budget: 512, suppressing: [], progress: progress)
+        let b = try model.admitSlice(ids, media: nil, session: other, budget: 512, suppressing: [], progress: second)
+        precondition(a == nil && b == nil && progress.isPaused == (turn < 3) && second.isPaused == (turn < 3))
+        precondition(staged.length == (turn == 3 ? 512 : 0) && staged.length == other.length)
+    }
+    _ = try model.forward(tokenIDs: Array(ids.prefix(512)), session: plain, argmaxOnly: true, media: media)
+    let withMedia = try model.forward(tokenIDs: suffix, session: plain)
+    let resumed = try model.forward(tokenIDs: suffix, session: staged)
+    precondition(resumed == withMedia && resumed != expectedLogits, "resumed media logits differ")
+    let control = try LFM3Session(engine: model, maxContext: ids.count, fullAttentionCache: precision)
+    _ = try model.forward(tokenIDs: Array(ids.prefix(512)), session: control, argmaxOnly: true)
+    let plainLogits = try model.forward(tokenIDs: suffix, session: control)
+    let otherLogits = try model.forward(tokenIDs: suffix, session: other)
+    precondition(otherLogits == plainLogits, "paused requests shared hidden state")
+
     // Prepared decoding may encode the next step, but a stop must leave its
     // session exactly where serial execution stopped, even across a ring wrap.
     for limit in [1, 6] {
@@ -288,6 +327,32 @@ try checkSpeechScreen()
 try checkBatch(quantized: true, precision: .float32)
 try checkBatch(quantized: true, precision: .int8)
 try checkBatch(quantized: false, precision: .float32)
+
+// Compare all decoder embeddings, including ragged tiles and the point at
+// which the existing feed-forward path switches to BF16 activations.
+func checkCompleteAudio(_ store: OllamaModel) throws {
+    let model = LFM3AudioEncoder(store: store)
+    let gpu = try AudioTensorOps(store: store)
+    let file = URL(fileURLWithPath: "evals/m5-air/repro/fixtures/fox396.wav")
+    let (voice, rate, _) = try LFM3AudioFrontend.decodeWAVWithSilence(Data(contentsOf: file))
+    precondition(rate == 16000 && !voice.isEmpty)
+    let frontend = LFM3AudioFrontend()
+    for frames in [121, 129, 504, 505, 513, 1999, 249] {
+        let count = (frames - 1) * LFM3AudioFrontend.hopLength + LFM3AudioFrontend.nfft
+        let f = frontend.extract(samples: (0..<count).map { voice[$0 % voice.count] })
+        precondition(f.frames == frames)
+        let ds = try model.downsample(f.data, melBins: 128, frames: frames)
+        let ref = try model.encode(ds, using: f.tokens >= 64 ? gpu : nil)
+        let result = try model.encodeWholeClip(f.data, frames: frames, using: gpu)
+        precondition(result.tokens == f.tokens && result.values.count == ref.values.count)
+        let error = zip(result.values, ref.values).reduce(0.0) { $0 + Double($1.0 - $1.1) * Double($1.0 - $1.1) }
+        let norm = ref.values.reduce(0.0) { $0 + Double($1) * Double($1) }
+        let relative = sqrt(error / norm)
+        print("Complete audio", frames, "frames, relative L2", relative)
+        precondition(relative < (f.tokens >= 64 ? 0.025 : 0.001))
+    }
+}
+try checkCompleteAudio(store)
 
 // An independent MLX fixture catches changes to the vision layer order.
 let dir = URL(fileURLWithPath: CommandLine.arguments[1])

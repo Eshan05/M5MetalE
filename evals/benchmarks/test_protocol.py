@@ -16,6 +16,7 @@ from candidate import ARCHIVE, STATIC, WORKER, inspect_package
 from bench_protocol import stream_metrics, independent
 from diagnostic_stats import speech_row, http_block
 from publication import chart, highlights, summary, summarize
+import video_panel
 
 
 def sample():
@@ -40,7 +41,54 @@ def sample():
     return plan, rows
 
 
+def mock_panel(tier):
+    template = next(r for r in sample()[1] if r["name"] == "text-control")
+    state = dict(ac=True, lowPower=0, thermal=0)
+    rows = []
+    for job in video_panel.panel_plan(tier)["jobs"]:
+        name = job["name"]
+        task = video_panel.CASES[name]
+        for engine in job["order"]:
+            row = dict(template, name=name, engine=engine, block=job["block"],
+                       before=state, after=state, limit=task["limit"], cachePolicy="request-local", cached=None)
+            del row["firstMS"]
+            if engine == METAL:
+                n = 20 if name in ("av-early", "av-late") else 4
+                row["videoInfo"] = dict(hardwareDecoded=True, width=256, height=256, timestamps=list(range(n)),
+                                        questionTokens=int("wave" in task),
+                                        soundtrackTokens=[int(task.get("soundtrack", True))] * n)
+            rows.append(row)
+    return dict(cases=fingerprint(video_panel.CASES), files=dict.fromkeys(video_panel.FILES,"a"*64), trials=rows)
+
+
 class ProtocolTests(unittest.TestCase):
+    def test_native_av_panel(self):
+        for tier, count in [("regression", 16), ("release", 80)]:
+            panel = mock_panel(tier)
+            self.assertEqual(len(panel["trials"]), count)
+            self.assertEqual({r["name"] for r in panel["trials"] if r["engine"] == MLX}, {"av-muted"})
+        result = {key: {} for key in ("metrics", "checks", "samples", "pairs")}
+        panel = mock_panel("regression")
+        missed = next(r for r in panel["trials"] if r["name"] == "av-late")
+        missed["correct"] = False
+        video_panel.include(result, panel, "regression")
+        self.assertEqual(result["checks"]["av-late/MetalEngine"], {"passed": 1, "total": 2})
+        self.assertEqual(result["metrics"]["av-late/MetalEngine/wallMS"]["n"], 2)
+        self.assertEqual(result["metrics"]["av-late/MetalEngine/successfulWallMS"]["n"], 1)
+        self.assertIn("av-muted/MLX-VLM/wallMS", result["pairs"])
+        self.assertIn("av-late | MetalEngine | 1/2", "\n".join(video_panel.report(result)))
+        for name, field, value in (("av-late","timestamps",[0]), ("av-order-hd","hardwareDecoded",False),
+                                   ("av-muted","soundtrackTokens",[1]*4), ("av-spoken","questionTokens",0),
+                                   ("av-transcript","soundtrackTokens",[0]*4)):
+            bad = deepcopy(panel)
+            row = next(r for r in bad["trials"] if r["name"] == name and r["engine"] == METAL)
+            row["videoInfo"][field] = value
+            with self.assertRaises(ValueError):
+                video_panel.include(result, bad, "regression")
+        panel["trials"].pop()
+        with self.assertRaises(ValueError):
+            video_panel.include(result, panel, "regression")
+
     def test_counterbalanced_schedule(self):
         for arms in (PRIMARY, tuple(ARMS), tuple(ARMS)[:4]):
             n = len(arms)
@@ -355,7 +403,7 @@ class ProtocolTests(unittest.TestCase):
             plan["workload"] = fingerprint(plan)
             pub.write(out/"plan.json",plan)
             pub.write(out/"completed.json",["package-and-controls","fidelity","calibration","paired-matrix",
-                                            "concurrency","holdout","speech","endurance","verified"])
+                                            "concurrency","native-video","holdout","speech","endurance","verified"])
             rows = [trial(j["name"],j["block"],e) for j in plan["jobs"] for e in j["order"]]
             controls = {f"public.{e}.case{i}":True for e in PRIMARY for i in range(48)}
             controls["live.names"] = True
@@ -365,6 +413,7 @@ class ProtocolTests(unittest.TestCase):
             block = [dict(arm=a,case=c,seconds=2,burst_tok_s=192,rows=[client]*n)
                      for a in next(orders(["serial","continuous"],1,"queue")) for c,n in (("four",4),("late",2))]
             extra = dict(live=listen, diagnosticMetrics=live(listen), http=dict(trials=[block]),
+                         nativeVideo=mock_panel("release"),
                          calibration=dict(idleMJPerSecond=1, memorySampler=[dict(count=128,wallMS=10,sampling=k)
                                            for k in (True,False,False,True)]),
                          holdout=[trial(n,0,e) for n,order in zip(names,orders(PRIMARY,len(names),SEED)) for e in order],
@@ -384,6 +433,22 @@ class ProtocolTests(unittest.TestCase):
                 pub.verify(out,package,"revision",prior)
                 snap = json.loads((out/"snapshot.json").read_bytes())
                 self.assertEqual(extract(snap,"v1.2.3")["quality"]["held"][METAL],25)
+                self.assertIn("av-early/MetalEngine/wallMS", snap["changes"])
+                # Previous v4 releases with no native panel remain valid baselines.
+                old = deepcopy(prior)
+                del old["extra"]["nativeVideo"]
+                for field in ("metrics", "checks", "samples", "pairs"):
+                    old[field] = {k:v for k,v in old[field].items() if not k.startswith("av-")}
+                derived = summarize(plan,run,rows,extra,controls,old)
+                self.assertEqual(derived["status"], "passed")
+                self.assertNotIn("av-early/MetalEngine/wallMS", derived["changes"])
+                altered = deepcopy(extra)
+                altered["nativeVideo"]["files"]["early.mp4"] = "b"*64
+                delta = summarize(plan,run,rows,altered,controls,prior)
+                self.assertNotIn("av-early/MetalEngine/wallMS", delta["changes"])
+                self.assertIn("av-late/MetalEngine/wallMS", delta["changes"])
+                altered["nativeVideo"]["trials"][0]["correct"] = False
+                self.assertEqual(summarize(plan,run,rows,altered,controls,prior)["status"], "failed")
                 self.assertIn("speech/native/1/firstMS",snap["changes"])
                 self.assertIn("http/continuous/four/burstTPS",snap["changes"])
                 evidence = json.loads((out/"diagnostic-trials.json").read_bytes())

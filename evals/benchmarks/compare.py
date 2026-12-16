@@ -145,7 +145,10 @@ def worker(engine, group, log, context, startup=None, *, raw_fixed=False):
         with collect.worker(command) as w:
             def send(t):
                 r = collect.native(w, [t])
-                return dict(text=r["text"][0], count=r["count"], input=r["inputLengths"][0],
+                video = {}
+                if t.get("_videoProbe") and engine == "MetalEngine":
+                    video["videoInfo"] = r["videoInfo"][0]
+                return dict(**video, text=r["text"][0], count=r["count"], input=r["inputLengths"][0],
                             firstTextMS=r["firstTokenMS"][0],
                             decodeTPS=((r["count"]-1)*1000 / (r["tokenTimesMS"][0][-1]-r["firstTokenMS"][0])
                                        if r["count"] > 1 else None))

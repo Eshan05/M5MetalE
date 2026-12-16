@@ -146,6 +146,8 @@ def timed(send, task, pid, channel, tree):
                       input=reply["input"], count=reply["count"], text=reply["text"],
                       cached=reply.get("cached"), cachePolicy=reply.get("cachePolicy", "reported"),
                       warmupMS=reply["warmupMS"], eventsMS=[(t-start)*1000 for t in marks])
+        if "videoInfo" in reply:
+            result["videoInfo"] = reply["videoInfo"]
         if marks:
             result["firstMS"] = result["eventsMS"][0]
         if task.get("length"):

@@ -27,10 +27,11 @@ private struct Progress: Encodable, Sendable {
 private final class HTTPMedia {
     private var encoder: MediaEncoder?
 
-    func prepare(_ media: MediaRequest, width: Int, transcribe: Bool) async throws -> MediaEncoder.Input? {
+    func prepare(_ media: MediaRequest, width: Int, tokenizer: OmniTokenizer,
+                 transcribe: Bool) async throws -> MediaEncoder.Input? {
         if encoder == nil {
             encoder = try MediaEncoder(store: OllamaModel(name: "lfm3-omni:latest"), context: MetalContext(),
-                                       hiddenSize: width, cacheBytes: 0)
+                                       hiddenSize: width, tokenizer: tokenizer, cacheBytes: 0)
         }
         return try await encoder!.prepare(media, uploaded: true, transcription: transcribe)
     }
@@ -46,15 +47,16 @@ private actor HTTPExecutor {
     private var generated = [Int: Int]()
     private var lines = [Int: [String]]()
 
-    init(media: HTTPMedia) throws {
+    init(media: HTTPMedia) async throws {
         self.media = media
         let flags = CommandLine.arguments.dropFirst(2)
         let layout: MetalContext.ProjectionLayout = flags.contains("--paired-rows") ? .paired :
             flags.contains("--four-rows") ? .fourRows : .standard
         let store = try OllamaModel(name: "lfm3-omni:latest")
-        tokenizer = try OmniTokenizer(store: store, decoding: true)
+        async let vocabulary = OmniTokenizer(store: store, decoding: true)
         let model = try LFM3GPUModel(leanFrom: store, ctx: MetalContext(projectionLayout: layout),
                                      quantizedHead: flags.contains("--fast-head"))
+        tokenizer = try await vocabulary
         width = model.config.hiddenSize
         batch = try ContinuousBatch(model: model, precision: .int8, stop: [124900, 125014, 124895],
                                     adaptiveAdmission: true, suppressing: [124899, 125012, 125015, 125032])
@@ -106,10 +108,11 @@ private actor HTTPExecutor {
         }
         if preparation == nil, let job = pending.first, let request = job.media {
             pending.removeFirst()
-            let task = Task { @MainActor [media, width] in
+            let task = Task { @MainActor [media, width, tokenizer] in
                 do {
                     try Task.checkCancellation()
-                    let result = try await media.prepare(request, width: width, transcribe: job.transcribe == true)
+                    let result = try await media.prepare(request, width: width, tokenizer: tokenizer,
+                                                         transcribe: job.transcribe == true)
                     await self.prepared(job, input: result, failed: false)
                 } catch {
                     await self.prepared(job, input: nil, failed: true)
@@ -138,7 +141,7 @@ private actor HTTPExecutor {
 }
 
 func runHTTPWorker() async throws {
-    let executor = try HTTPExecutor(media: HTTPMedia())
+    let executor = try await HTTPExecutor(media: HTTPMedia())
     let encoder = JSONEncoder(), decoder = JSONDecoder()
     let out = FileHandle.standardOutput
     try out.write(contentsOf: Data("ready\n".utf8))

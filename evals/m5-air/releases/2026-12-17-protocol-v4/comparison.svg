@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="420" viewBox="0 0 780 420">
+<rect width="780" height="280" fill="#fff"/>
+<g font-family="system-ui,sans-serif" font-size="16" fill="#202938">
+<text x="16" y="28" font-weight="bold">32K input · 128 output tokens · median seconds on Apple M5 · lower is faster</text>
+<text x="16" y="70">MetalEngine</text>
+<rect x="160" y="52" width="212.72" height="24" fill="#127965"/>
+<text x="384.72" y="70">15.45 s</text>
+<text x="16" y="114">Ollama</text>
+<rect x="160" y="96" width="490.00" height="24" fill="#62738a"/>
+<text x="662.00" y="114">35.58 s</text>
+<text x="16" y="158">MLX-VLM</text>
+<rect x="160" y="140" width="242.11" height="24" fill="#62738a"/>
+<text x="414.11" y="158">17.58 s</text>
+<text x="16" y="202">MLX-Q8</text>
+<rect x="160" y="184" width="306.60" height="24" fill="#62738a"/>
+<text x="478.60" y="202">22.27 s</text>
+<text x="16" y="246">llama.cpp</text>
+<rect x="160" y="228" width="279.89" height="24" fill="#62738a"/>
+<text x="451.89" y="246">20.33 s</text>
+<text x="16" y="290">MetalEngine-BF16</text>
+<rect x="160" y="272" width="219.99" height="24" fill="#62738a"/>
+<text x="391.99" y="290">15.98 s</text>
+<text x="16" y="334">MLX-head</text>
+<rect x="160" y="316" width="237.98" height="24" fill="#62738a"/>
+<text x="409.98" y="334">17.28 s</text>
+<text x="16" y="378">MLX-cache</text>
+<rect x="160" y="360" width="311.56" height="24" fill="#62738a"/>
+<text x="483.56" y="378">22.63 s</text>
+</g></svg>

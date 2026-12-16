@@ -22,6 +22,7 @@ public final class ContinuousBatch {
         var emitted: Int
     }
     private struct Admission {
+        let progress = LFM3GPUModel.AdmissionProgress()
         let request: Request
         let session: LFM3Session
     }
@@ -82,6 +83,17 @@ public final class ContinuousBatch {
         waiting.append(Request(id: id, prompt: prompt, media: media, limit: limit))
     }
 
+    /// Drain a closed single-request batch. No new admissions or callbacks
+    /// into this executor are allowed during prepared decoding.
+    package func finishSingle(onToken: (Int) throws -> Void) throws {
+        guard capacity == 1, running.count == 1, waiting.isEmpty, prefilling.isEmpty else { throw Failure.invalidRequest }
+        let row = running.removeLast()
+        try model.decodePrepared(from: row.last, session: row.session, limit: row.limit - row.emitted,
+                                 suppressing: suppressed, stop: stop) { token in
+            if !stop.contains(token) { try onToken(token) }
+        }
+    }
+
     public func cancel(id: Int) {
         prefilling.removeAll { $0.request.id == id }
         waiting.removeAll { $0.id == id }
@@ -119,10 +131,14 @@ public final class ContinuousBatch {
                 if !prefilling.isEmpty {
                     let row = prefilling.removeFirst()
                     let r = row.request
-                    // Yield more often when a client is already streaming.
-                    let budget = LFM3Session.prefillBatchSize / (next.isEmpty ? 1 : 2)
+                    // Keep efficient 512-row projections. With an active stream,
+                    // yield between groups of layers instead of shrinking the tile.
+                    let budget = LFM3Session.prefillBatchSize
+                    let split = !next.isEmpty && r.prompt.count - row.session.length > budget / 2
+                    let progress = split || row.progress.isPaused ? row.progress : nil
                     if let id = try model.admitSlice(r.prompt, media: r.media, session: row.session,
-                                                     budget: budget, suppressing: suppressed) {
+                                                     budget: budget, suppressing: suppressed,
+                                                     progress: progress) {
                         consume(id, r.id, r.limit, row.session, 1)
                     } else {
                         prefilling.append(row)

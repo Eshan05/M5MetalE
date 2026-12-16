@@ -48,9 +48,9 @@ struct Turn: Decodable, Sendable {
 
 // A single worker owns its Metal queue. The parent writes a blank line to
 // cancel and waits for "done" before submitting another turn.
-func runAgentWorker() throws {
+func runAgentWorker() async throws {
     let store = try OllamaModel(name: "lfm3-omni:latest")
-    let tokenizer = try OmniTokenizer(store: store, decoding: true)
+    async let vocabulary = OmniTokenizer(store: store, decoding: true)
     let flags = CommandLine.arguments.dropFirst(2)
     let prepared = flags.contains("--prepared")
     let stats = flags.contains("--stats")
@@ -64,6 +64,7 @@ func runAgentWorker() throws {
     let context = try MetalContext(projectionLayout: layout)
     let model = try LFM3GPUModel(leanFrom: store, ctx: context,
                                  quantizedHead: flags.contains("--fast-head"))
+    let tokenizer = try await vocabulary
     let suppressed: [UInt32] = [124899, 125012, 125015, 125032]
     let stops: Set<Int> = [124900, 125014, 124895]
     let capacity = LFM3Session.supportedContext

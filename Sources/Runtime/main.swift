@@ -20,7 +20,7 @@ if args.dropFirst().first == "--http-worker" {
     exit(0)
 }
 if args.dropFirst().first == "--agent-worker" {
-    do { try runAgentWorker() }
+    do { try await runAgentWorker() }
     catch { FileHandle.standardError.write(Data("Agent worker failed: \(error)\n".utf8)); exit(1) }
     exit(0)
 }
