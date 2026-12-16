@@ -1,8 +1,9 @@
 """One offline MLX-VLM worker. Match the media worker's one-row timing protocol."""
+import time
+_import_start = time.perf_counter()
 import json
 import sys
 import cv2
-import time
 import wave
 
 import mlx.core as mx
@@ -11,14 +12,21 @@ import numpy as np
 from mlx_vlm.generate.ar import generate_step
 from PIL import Image
 
+_load_start = time.perf_counter()
 model, processor = mlx_vlm.load(sys.argv[1])
+_loaded = time.perf_counter()
 
 
-q8 = sys.argv[2:] == ["--q8"]
-if q8:
+flags = sys.argv[2:]
+if flags not in ([], ["--q8"], ["--head-only"], ["--cache-only"]):
+    raise ValueError("Unknown precision profile")
+q8 = flags in (["--q8"], ["--cache-only"])
+fast_head = flags in (["--q8"], ["--head-only"])
+lm = model.language_model
+from mlx_vlm.models.cache import KVCache, QuantizedKVCache
+if fast_head:
     import copy
     import mlx.nn as nn
-    from mlx_vlm.models.cache import KVCache, QuantizedKVCache
 
     class NVFP4Head(nn.Module):
         def __init__(self, weight):
@@ -34,7 +42,6 @@ if q8:
             return mx.quantized_matmul(x, self.weight, scales=self.scales, transpose=True,
                                        bits=4, group_size=16, mode="nvfp4") * self.factor.astype(x.dtype)
 
-    lm = model.language_model
     lm.config = copy.copy(lm.config)
     lm.config.tie_word_embeddings = False
     lm.lm_head = NVFP4Head(lm.model.embed_tokens.weight)
@@ -42,8 +49,9 @@ if q8:
 
 def generate(case):
     options = {}
-    if q8:
+    if fast_head:
         calls = lm.lm_head.calls
+    if q8:
         # Preserve the rotating sliding-window caches.
         cache = [QuantizedKVCache(group_size=32, bits=8) if type(c) is KVCache else c
                  for c in lm.make_cache()]
@@ -89,6 +97,8 @@ def generate(case):
     else:
         inputs = dict(processor(text=prompt, images=images, audio=audio, **video, return_tensors="mlx"))
         ids = inputs.pop("input_ids")
+    if case.get("verifyIDs"):
+        return {"promptIDs": ids[0].tolist()}
     generated, times = [], []
     step = generate_step(ids, model, inputs.pop("pixel_values", None), inputs.pop("attention_mask", None),
                          max_tokens=case["limit"], temperature=0.0,
@@ -98,12 +108,17 @@ def generate(case):
             break
         generated.append(token)
         times.append(elapsed())
+        if case.get("streamPieces"):
+            print(json.dumps({"piece": processor.tokenizer.decode([token], skip_special_tokens=False)}),
+                  flush=True)
     step.close()
     mx.synchronize()
     end = elapsed()
+    if fast_head and lm.lm_head.calls <= calls:
+        raise ValueError("NVFP4 head was bypassed")
     if q8:
         global_kv = [c for c in cache if isinstance(c, QuantizedKVCache)]
-        if (lm.lm_head.calls <= calls or lm.model.embed_tokens.weight.dtype != mx.bfloat16
+        if (lm.model.embed_tokens.weight.dtype != mx.bfloat16
                 or len(global_kv) != 6 or not all(
                     c.bits == 8 and c.group_size == 32 and c.offset >= ids.shape[1]
                     and c.keys[0].dtype == c.values[0].dtype == mx.uint32 for c in global_kv)):
@@ -111,6 +126,38 @@ def generate(case):
     return dict(text=[processor.tokenizer.decode(generated, skip_special_tokens=False)],
                 inputLengths=[ids.shape[-1]], generated=[generated], tokenTimesMS=[times],
                 firstTokenMS=[times[0] if times else None], completedMS=[end])
+
+
+def replay(tape):
+    """Score every vocabulary entry on the same history. Never sample the next input."""
+    forced, prompt = tape["forced"], tape["prompt"]
+    ref = np.memmap(tape["reference"], mode="r", dtype="<f4").reshape(len(forced), -1)
+    cache = lm.make_cache()
+    if q8:
+        cache = [QuantizedKVCache(group_size=32, bits=8) if type(c) is KVCache else c for c in cache]
+    # Bound logits memory during prefill and materialize the cache at each chunk.
+    for i in range(0, len(prompt)-1, 512):
+        ids = prompt[i:min(i+512, len(prompt)-1)]
+        h = lm.model(mx.array([ids]), cache=cache)
+        mx.eval(h, [c.state for c in cache])
+    previous = prompt[-1]
+    errors, predictions, elapsed = [], [], []
+    for row, token in zip(ref, forced, strict=True):
+        start = time.perf_counter()
+        logits = lm(mx.array([[previous]]), cache=cache).logits[0, -1].astype(mx.float32)
+        mx.eval(logits)
+        elapsed.append((time.perf_counter()-start)*1000)
+        values = np.array(logits, dtype=np.float32, copy=True)
+        if values.shape != row.shape or not np.isfinite(values).all() or not np.isfinite(row).all():
+            raise ValueError("Incompatible replay logits")
+        diff = values.astype(np.float64) - row
+        errors.append([float(np.max(np.abs(diff))), float(np.mean(diff*diff))])
+        values[[124899,125012,125015,125032]] = -np.inf
+        predictions.append(int(values.argmax()))
+        previous = token
+    return dict(steps=len(forced), errors=errors, forwardMS=elapsed,
+                disagreements=[i for i,(a,b) in enumerate(zip(predictions, tape["predictions"], strict=True))
+                               if a != b])
 
 
 def speech(text, seed):
@@ -139,11 +186,18 @@ def burst(tasks):
     return dict(text=result.texts, count=result.stats.generation_tokens, inputs=result.stats.prompt_tokens)
 
 
+_initialized = time.perf_counter()
 for line in sys.stdin:
     request = json.loads(line)
     if isinstance(request, list):
         case, = request
         result = generate(case)
+        if case.get("profileStartup"):
+            result["startup"] = dict(importsMS=(_load_start-_import_start)*1000,
+                                     loadMS=(_loaded-_load_start)*1000,
+                                     profileMS=(_initialized-_loaded)*1000)
+    elif "replay" in request:
+        result = replay(request["replay"])
     elif "speech" in request:
         result = speech(request["speech"], request["seed"])
     else:

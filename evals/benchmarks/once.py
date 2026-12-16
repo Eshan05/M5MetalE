@@ -20,10 +20,7 @@ def cases(folder):
     code = next(c["promptText"] for c in bench.collect.run.fixtures() if c["name"] == "code-review")
     for length, end in EXCERPTS.items():
         if length not in (2049, 32585):
-            groups["long"].append(dict(name=f"review-{length}", limit=128, length=length,
-                prompt="Review the following code excerpt.\n" + code[184:end] +
-                "\nExplain the control flow, enumerate at least eight edge cases and give detailed "
-                "regression tests. Use concrete examples and include test code."))
+            groups["long"].append(bench.review(length, end, code))
     return groups
 
 

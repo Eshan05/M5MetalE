@@ -4,6 +4,8 @@ import base64
 import contextlib
 import csv
 import json
+from http.client import HTTPConnection, HTTPException
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,11 +15,35 @@ from artifacts import digest, runtime_digest
 import compare as bench
 from observations import AIR, FIELDS
 from once import cases, power, q8_schedule
-from prepare_gguf import GGUF, PROJECTOR
+from artifacts import GGUF, PROJECTOR
 
 
-def completion(client, marker, task):
-    start = time.perf_counter()
+class UnixHTTP(HTTPConnection):
+    """A fresh local connection for every request, bypassing proxies and DNS."""
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+@contextlib.contextmanager
+def request(path, endpoint, data=None, timeout=180):
+    with contextlib.closing(UnixHTTP(path, timeout)) as connection:
+        if data is None:
+            connection.request("GET", endpoint)
+        else:
+            connection.request("POST", endpoint, json.dumps(data), {"Content-Type":"application/json"})
+        with connection.getresponse() as reply:
+            if reply.status != 200:
+                raise HTTPException(f"llama.cpp {endpoint} returned HTTP {reply.status}")
+            yield reply
+
+
+def payload(marker, task):
     media = [base64.b64encode(Path(task[k]).read_bytes()).decode()
              for k in ("wave", "image") if task.get(k)]
     prompt = ("<|startoftext|><|im_start|>user\n" + marker * len(media) + task["prompt"] +
@@ -26,26 +52,36 @@ def completion(client, marker, task):
         prompt = dict(prompt_string=prompt, multimodal_data=media)
     data = dict(prompt=prompt, n_predict=task["limit"], temperature=0, cache_prompt=False, stream=True,
                 logit_bias=[[t, False] for t in (124899, 125012, 125015, 125032)])
-    command = client + ["http://localhost/completion", "-H", "Content-Type: application/json", "-d", "@-"]
+    return data
+
+
+def completion(path, marker, task):
+    start = time.perf_counter()
     text, times = [], []
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as curl:
-        with curl.stdin:
-            curl.stdin.write(json.dumps(data).encode())
-        for line in curl.stdout:
+    with request(path, "/completion", payload(marker, task)) as reply:
+        for line in reply:
+            if time.perf_counter()-start > 180:
+                raise TimeoutError("llama.cpp completion exceeded 180 seconds")
             if not line.startswith(b"data: "):
                 continue
             event = json.loads(line[6:])
             if event["stop"]:
                 break
             times.append(time.perf_counter())
+            if event["content"] and task.get("_visible"):
+                task["_visible"]()
             text.append(event["content"])
         else:
             raise ValueError("Incomplete llama.cpp stream")
-    if curl.returncode or not times or event.get("truncated") or event.get("timings", {}).get("cache_n", 0) > 0:
+    timings = event.get("timings", {})
+    count = event.get("tokens_predicted", timings.get("predicted_n"))
+    cached = timings.get("cache_n", event.get("tokens_cached_before_prompt"))
+    if (not times or event.get("truncated") or cached != 0
+            or type(count) is not int or count <= 0 or timings.get("predicted_n", count) != count):
         raise ValueError("Failed, truncated or cached llama.cpp response")
-    return dict(text="".join(text), input=event["tokens_evaluated"], count=len(times),
+    return dict(text="".join(text), input=event["tokens_evaluated"], count=count, cached=cached,
                 firstTextMS=(times[0]-start)*1000,
-                decodeTPS=(len(times)-1)/(times[-1]-times[0]) if len(times)>1 else None)
+                decodeTPS=(len(times)-1)/(times[-1]-times[0]) if len(times)==count and count>1 else None)
 
 
 @contextlib.contextmanager
@@ -55,30 +91,38 @@ def server(args, media, context, log):
         cmd = [args.server, "--offline", "-m", args.gguf, "--host", sock, "--no-ui", "-c", str(context),
                "-np", "1", "-ngl", "all", "--no-cache-prompt", "--cache-ram", "0", "-lv", "4"]
         cmd.extend(["--mmproj", args.projector] if media else ["--no-mmproj"])
-        client = ["curl", "-fsSN", "--max-time", "180", "--unix-socket", sock]
         with subprocess.Popen(cmd, stdout=console, stderr=console) as proc:
             try:
                 for _ in range(240):
                     if proc.poll() is not None:
                         raise RuntimeError(f"llama-server failed to start. See {log}")
-                    if Path(sock).exists() and not subprocess.run(client + ["http://localhost/health"],
-                                                                  capture_output=True, timeout=4).returncode:
-                        break
+                    if Path(sock).exists():
+                        try:
+                            with request(sock, "/health", timeout=4):
+                                break
+                        except (OSError, HTTPException):
+                            pass
                     time.sleep(.12)
                 else:
                     raise TimeoutError("llama-server failed to start")
-                props = json.loads(subprocess.check_output(client + ["http://localhost/props"]))
+                with request(sock, "/props") as reply:
+                    props = json.load(reply)
                 if media and not all(props["modalities"][k] for k in ("vision", "audio")):
                     raise ValueError("Missing audio or vision input support")
                 marker = props["media_marker"] if media else ""
-                completion(client, marker, dict(prompt="Explain a magnetic compass.", limit=12))
-                yield proc.pid, lambda task: completion(client, marker, task)
+                started = time.perf_counter()
+                completion(sock, marker, dict(prompt="Explain a magnetic compass.", limit=12))
+                warm_ms = (time.perf_counter()-started)*1000
+                def send(task):
+                    return dict(completion(sock, marker, task), warmupMS=warm_ms)
+                yield proc.pid, send
             finally:
                 proc.terminate()
                 try:
                     proc.wait(5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
 
 
 def measure(args):

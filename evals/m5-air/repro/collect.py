@@ -10,7 +10,9 @@ import math
 import platform
 import subprocess
 import sys
-import threading
+import select
+import socket
+from contextlib import closing
 import time
 from pathlib import Path
 from urllib.request import build_opener, ProxyHandler, Request
@@ -49,38 +51,58 @@ def worker(command):
         raise RuntimeError(f"Worker exited with {proc.returncode}")
 
 
-def measure(pid, call, *, resident=False):
+def measure(pid, call, *, resident=False, tree=None):
     # macOS RUSAGE_INFO_V4. Physical footprint and lifetime peak, decimal MB.
     usage = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
     samples = []
     rss = []
-    done = threading.Event()
+    tree_samples = []
 
     def poll():
         values = (ctypes.c_uint64 * 48)()
         while True:
             if usage(pid, 4, ctypes.byref(values)) != 0:
-                return
+                raise RuntimeError("Missing worker memory sample")
             samples.append([(clock() - start) * 1000, values[9] / 1e6, values[30] / 1e6])
             if resident:
                 rss.append(values[8])  # ri_resident_size includes file-backed pages.
-            if done.wait(.01):
+            if tree is not None:
+                total = values[9]
+                for child in tree - {pid}:
+                    if usage(child, 4, ctypes.byref(values)) != 0:
+                        raise RuntimeError("Missing server memory sample")
+                    total += values[9]
+                tree_samples.append(total)
+            events = queue.control(None, 2)
+            if any(e.filter == select.KQ_FILTER_READ for e in events):
                 return
 
-    start = clock()
-    thread = threading.Thread(target=poll)
-    thread.start()
-    try:
-        row = call()
-        elapsed = clock() - start
-    finally:
-        done.set()
-        thread.join()
+    # Darwin EVFILT_TIMER repeats on a fixed 10 ms schedule. NOTE_CRITICAL
+    # minimizes coalescing. Wake the reader immediately on completion.
+    reader, writer = socket.socketpair()
+    with reader, writer, closing(select.kqueue()) as queue, ThreadPoolExecutor(max_workers=1) as pool:
+        queue.control([
+            select.kevent(1, filter=select.KQ_FILTER_TIMER, flags=select.KQ_EV_ADD,
+                          fflags=0x20, data=10),
+            select.kevent(reader.fileno(), filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD),
+        ], 0)
+        start = clock()
+        monitor = pool.submit(poll)
+        try:
+            row = call()
+            elapsed = clock() - start
+        finally:
+            writer.close()
+            monitor.result()
     values = (ctypes.c_uint64 * 48)()
     if not samples or usage(pid, 4, ctypes.byref(values)) != 0:
         raise RuntimeError("Missing process memory samples")
     if resident:
         row["sampledRSSMB"] = max(*rss, values[8]) / 1e6
+    if tree is not None:
+        if len(tree_samples) != len(samples):
+            raise RuntimeError("Missing server process samples")
+        row["sampledServerMB"] = max(tree_samples) / 1e6
     return dict(**row, wall=elapsed, processPeakMB=values[30] / 1e6, samples=samples,
                 p95MB=sorted(x[1] for x in samples)[math.ceil(.95 * len(samples)) - 1])
 
@@ -103,30 +125,42 @@ def native(proc, batch):
     return result
 
 
-def chat(base, case, context=4096):
+def chat(base, case, context=4096, *, raw_text=False):
     media = [base64.b64encode(Path(case[k]).read_bytes()).decode()
              for k in ("wave", "image") if case.get(k)]
     msg = {"role":"user", "content":case["prompt"]}
     if media:
         msg["images"] = media
     opts = dict(num_ctx=context, temperature=0, seed=42, num_predict=case["limit"])
+    body = dict(model=MODEL, stream=True, options=opts)
+    if raw_text:
+        if media or case.get("video"):
+            raise ValueError("Expected a text-only prompt")
+        # Ollama's chat parser coalesces adjacent whitespace with the next piece.
+        body.update(raw=True, prompt=("<|startoftext|><|im_start|>user\n" + case["prompt"] +
+                    "<|im_end|>\n<|im_start|>assistant\n<think></think>"))
+    else:
+        body["messages"] = [msg]
     start = clock()
     first = None
     text = []
-    with post(base, "/api/chat", dict(model=MODEL, messages=[msg], stream=True, options=opts)) as response:
+    with post(base, "/api/generate" if raw_text else "/api/chat", body) as response:
         for line in response:
             event = json.loads(line)
             if event.get("error"):
                 raise RuntimeError(event["error"])
-            piece = event.get("message", {}).get("content", "")
+            piece = event.get("response", "") if raw_text else event.get("message", {}).get("content", "")
             if piece:
+                if case.get("_visible"):
+                    case["_visible"]()
                 if first is None:
                     first = (clock()-start)*1000
                 text.append(piece)
             if event.get("done"):
                 return dict(text="".join(text), firstTextMS=first, input=event.get("prompt_eval_count"),
                             count=event.get("eval_count", 0), completionMS=(clock()-start)*1000,
-                            reason=event.get("done_reason"),
+                            reason=event.get("done_reason"), loadMS=event.get("load_duration", 0)/1e6,
+                            cached=event.get("prompt_eval_cached_count"),
                             decodeTPS=(event["eval_count"] * 1e9 / event["eval_duration"]
                                        if event.get("eval_duration") else None))
     raise RuntimeError("Incomplete Ollama stream")
