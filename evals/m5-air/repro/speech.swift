@@ -51,7 +51,10 @@ while let line = readLine() {
   // Blocks 8 and 9 changed the voice prompt and generation budget together.
   let followUp = CommandLine.arguments.contains("--follow-up")
   if followUp { ids.insert(label[l], at: systemEnd - 2) }
-  let budget = followUp ? 25 + 10 * userCount : 480
+  // Match continuous --speak-gpu for protocol v4. Preserve both historical probes.
+  let runtimeBudget = CommandLine.arguments.contains("--runtime-budget")
+  precondition(!runtimeBudget || !followUp)
+  let budget = runtimeBudget ? min(1600, 64 + ids.count * 8) : (followUp ? 25 + 10 * userCount : 480)
   var first = 0.0
   var samples = 0
   var clipped = 0

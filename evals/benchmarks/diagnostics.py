@@ -113,7 +113,7 @@ def synthesis(work, out, rounds, conditions):
         for arm in order:
             conditions.settle()
             native = arm == "native"
-            context = (compare.collect.worker([client]) if native else
+            context = (compare.collect.worker([client, "--runtime-budget"]) if native else
                        compare.collect.run.ollama_server(out / f"speech-{i}.log"))
             with context as opened:
                 proc, base = (opened, None) if native else (None, opened[0])
@@ -126,8 +126,11 @@ def synthesis(work, out, rounds, conditions):
                 for j in indices:
                     r = speech.attempt(arm, prompts[j], speech.SEEDS[j]+i, proc, base,
                                        compare.collect.post, work / "last.wav")
+                    if native and r["meta"]["budget"] != min(1600, 64 + 8 * r["meta"]["prompt_tokens"]):
+                        raise ValueError("Speech diagnostic differs from the CLI frame budget")
                     if r["reason"] or not r["duration"] or not r["first"]:
-                        raise ValueError("Incomplete speech waveform")
+                        reason = r["reason"] or "missing duration or first audio"
+                        raise ValueError(f"Incomplete speech waveform ({arm}, round {i}, prompt {j}): {reason}")
                     if j:
                         trials.setdefault(f"{arm}/{j}", []).append(dict(
                             marks=r["marks"], sizes=r["sizes"], seconds=r["total"]))
