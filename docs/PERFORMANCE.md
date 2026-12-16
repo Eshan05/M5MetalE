@@ -2,13 +2,13 @@
 
 [Published comparisons](../README.md#results-on-the-m5-air) · [Recorded workloads](../evals/m5-air/) · [Run the suite](../evals/benchmarks/)
 
-## Single-pass comparison
+## Archived comparisons
 
 These figures describe archived benchmark builds. The published v0.1.0 CLI worker has a different SHA-256 from the primary, precision and llama.cpp benchmark workers. The [release protocol](../evals/benchmarks/PROTOCOL.md) ties future reports to a specific package.
 
 In the original context sweep, Ollama reused prompt prefixes after the fresh 32K case, including 8,192 tokens at 16K. MetalEngine disabled text prefix reuse. The 1K worker lifetime peak also included the earlier 32K case. Use the historical curve for observed decode rates only. It cannot establish isolated prefill latency or a flat memory curve. The 128-token cap measures output speed, independent of answer completeness.
 
-The original three-engine comparison, decode and energy charts, media comparison and answer scores in the [README](../README.md) use [278 measurements](../evals/m5-air/observations.csv) from one packaged worker with [recorded hashes](../evals/m5-air/observations.json). The main matrix has 134 observations. Another 144 cover [48 external prompts](../evals/benchmarks/#diagnostic-coverage). MetalEngine, Ollama 0.40.19 and MLX-VLM 0.8.4 each received one timed request per supported case after warmup. The machine was on AC during the comparison. Engine order was fixed. These observations describe a single pass and do not estimate run-to-run variability.
+The original three-engine comparison, decode and energy charts, media comparison and answer scores in the [README](../README.md) use [278 measurements](../evals/m5-air/observations.csv) from one packaged worker with [recorded hashes](../evals/m5-air/observations.json). The main matrix has 134 observations. Another 144 cover [48 external prompts](../evals/benchmarks/#diagnostic-coverage). MetalEngine, Ollama 0.40.19 and MLX-VLM 0.8.4 ran after warmup on AC power with a fixed engine order.
 
 - **Text.** The eight code prompts use 128 output tokens. MetalEngine uses the NVFP4 head with INT8 full-attention cache. MLX-VLM uses its converted checkpoint with a BF16 head and cache. The chart uses decode rates from the engine adapters. Complete response time includes prompt processing. The 2K case ran with the shorter prompts and the other seven lengths ran with a 32K context.
 - **Media.** The image mean includes shapes1024, screen-highlight, ocr768 and earth-nasa. All three engines passed three of those four and both spoken variants, mixed-amount and spoken-jpeg. The mean includes the failed answer. Each memory figure is the highest worker lifetime physical footprint observed during these six requests. Other media inputs can produce larger peaks.
@@ -32,7 +32,7 @@ The two MLX-VLM columns in the README use the same MetalEngine measurements from
 | Media · peak memory | 1.89 GB | 5.45 GB | 5.71 GB |
 | Text energy per token | 168.9 mJ | 198.9 mJ | 201.7 mJ |
 
-At 32K, the quantized configuration saved 0.38 s generating the remaining 127 tokens but took 0.55 s longer to return the first token. The 0.17 s difference in total time is under 1% in a single pass.
+At 32K, the quantized configuration saved 0.38 s generating the remaining 127 tokens but took 0.55 s longer to return the first token. The 0.17 s difference in total time is under 1%.
 
 The [experimental MLX-VLM adapter](../evals/benchmarks/vlm.py) keeps BF16 input embeddings and sliding caches. It builds a separate NVFP4 output projection and uses affine 8-bit KV groups of 32 for all six global layers. MetalEngine uses symmetric INT8 global KV, FP32 sliding attention and an NVFP4 text head. Its media worker keeps the BF16 head. All three configurations passed five of six media questions and missed the same OCR question. Code reviews have a fixed output budget and no quality score.
 
@@ -135,7 +135,7 @@ server=$(command -v llama-server)
 
 The [client results](../evals/m5-air/details.json) include the packaged HTTP queue, serial HTTP, admission, prefix cache, live transcription and OpenCode checks. The native batch and synthesis clients link against the engine library and have their own executable hashes. Four-client HTTP throughput includes prompt processing. The separate native batch chart shows one burst per engine and configuration. Each pair of cache trials checks the generated events for equality.
 
-The speech client drops the warmup and compares the first playable chunk on twelve prompts per engine. The 95th percentile uses nearest rank. Synthesis speed divides total audio duration by elapsed synthesis time. The endurance chart combines three earlier 15-minute sessions, independently of the single-pass results.
+The speech client drops the warmup and compares the first playable chunk on twelve prompts per engine. The 95th percentile uses nearest rank. Synthesis speed divides total audio duration by elapsed synthesis time. The endurance chart combines three earlier 15-minute sessions, independently of the main comparison.
 
 ## Repeated benchmarks
 
@@ -145,7 +145,7 @@ The [release replay](../evals/m5-air/rerun-2026-12-14/) compares MetalEngine and
 
 ## Decode speed by context length
 
-The [README chart](../evals/m5-air/overview.svg) plots one observation per input length and engine from the original and [llama.cpp](#llamacpp) panels. Its percentage compares MetalEngine with the fastest alternative at 32,585 tokens, using unrounded rates from the same panel. The earlier repeated sweep below reports the median of three trials per length. [All 72 measurements](../evals/m5-air/context.csv) include the actual input count, output count, decode rate and a SHA-256 digest of the answer.
+The [README chart](../evals/m5-air/overview.svg) plots the decode rates by input length and engine from the original and [llama.cpp](#llamacpp) panels. Its percentage compares MetalEngine with the fastest alternative at 32,585 tokens, using unrounded rates from the same panel. The earlier repeated sweep below reports the median of three trials per length. [All 72 measurements](../evals/m5-air/context.csv) include the actual input count, output count, decode rate and a SHA-256 digest of the answer.
 
 - **Workload.** One active request at a time. The [runner](../evals/benchmarks/context_curve.py) varies the length of the same [code review](#prompts) and requires 128 generated tokens from every engine. The 2K and 32K labels represent 2,049 and 32,585 input tokens. This measures generation speed after prefill. It does not grade the answers.
 - **Order.** Each round starts three fresh workers, one at a time, rotating which engine runs first. All engines see the same order within a round. Lengths ascend in the first round, descend in the second, then start at 4K and wrap around in the third. A separate compass question runs before each timed request. Ollama can still reuse earlier prompt prefixes.

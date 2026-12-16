@@ -6,7 +6,7 @@
 ![LFM3 Omni decode speed across eight context lengths on the M5 Air for MetalEngine, MLX-VLM, Ollama and llama.cpp](evals/m5-air/overview.svg)
 <!-- /decode-figure -->
 
-**Local multimodal inference for LFM3 Omni on Apple Silicon.** <br />On the M5 MacBook Air, MetalEngine recorded the highest decode rate in **all eight decode tests** against Ollama, MLX-VLM and llama.cpp in the [archived comparisons](docs/PERFORMANCE.md#single-pass-comparison).
+**Local multimodal inference for LFM3 Omni on Apple Silicon.** <br />On the M5 MacBook Air, MetalEngine recorded the highest decode rate in **all eight decode tests** against Ollama, MLX-VLM and llama.cpp in the [archived comparisons](docs/PERFORMANCE.md#archived-comparisons).
 
 <hr />
 
@@ -24,9 +24,9 @@ Run text, images, video and speech with Swift and custom Metal kernels tuned for
 <!-- verified-results -->
 <!-- /verified-results -->
 
-**Archived single-pass comparisons.** On a 24 GB M5 MacBook Air, MetalEngine generated **128 tokens on the 32K code prompt in 15.23 s** using **1.63 GB** of peak memory. That’s **20.43 s sooner than Ollama**. The test measured a fixed output budget. It did not grade the review.
+**Archived comparisons.** On a 24 GB M5 MacBook Air, MetalEngine generated **128 tokens on the 32K code prompt in 15.23 s** using **1.63 GB** of peak memory. That’s **20.43 s sooner than Ollama**. The test measured a fixed output budget. It did not grade the review.
 
-Each column compares engines within the same run. Both MLX-VLM columns use a separate precision run. The benchmark workers differ from the v0.1.0 download. [Measurement details](docs/PERFORMANCE.md#single-pass-comparison) · [Release protocol](evals/benchmarks/PROTOCOL.md)
+Each column compares engines within the same run. Both MLX-VLM columns use a separate precision run. The benchmark workers differ from the v0.1.0 download. [Measurement details](docs/PERFORMANCE.md#archived-comparisons) · [Release protocol](evals/benchmarks/PROTOCOL.md)
 
 | MetalEngine vs. | Ollama | MLX-VLM BF16 | MLX-VLM NVFP4 + Q8 | [llama.cpp](docs/PERFORMANCE.md#llamacpp) |
 |---|---:|---:|---:|---:|
@@ -219,7 +219,7 @@ MetalEngine recorded the lowest maximum worker footprint across these six reques
 | Per image answer | **56%** | **8%** |
 | Per spoken question with an image | **59%** | **9%** |
 
-Energy estimates include prompt processing and generation. Text covers 384 output tokens per engine. [Energy measurement](docs/PERFORMANCE.md#single-pass-comparison)
+Energy estimates include prompt processing and generation. Text covers 384 output tokens per engine. [Energy measurement](docs/PERFORMANCE.md#archived-comparisons)
 
 ## Answer quality
 

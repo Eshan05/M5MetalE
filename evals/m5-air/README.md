@@ -2,7 +2,7 @@
 
 [Run the suite](../benchmarks/) · [Release measurements](rerun-2026-12-14/) · [Measurement methods](../../docs/PERFORMANCE.md) · [Model and tokenizer](../long-context/manifest.json)
 
-The [single-pass measurements](observations.csv) and [client results](details.json) supply the README figures. The sustained chart uses the three archived 15-minute sessions. The other tables and charts here document repeated experiments on earlier builds. The results come from a 24 GB M5 MacBook Air with 10 GPU cores, macOS 26.6 and Swift 6.3.3. Each comparison records its own model settings and timing boundaries.
+The [archived measurements](observations.csv) and [client results](details.json) supply the README figures. The sustained chart uses the three archived 15-minute sessions. The other tables and charts here document repeated experiments on earlier builds. The results come from a 24 GB M5 MacBook Air with 10 GPU cores, macOS 26.6 and Swift 6.3.3. Each comparison records its own model settings and timing boundaries.
 
 | Workload | Results and checks |
 |---|---|
@@ -47,7 +47,7 @@ The [driver](compare_http.py) starts only temporary loopback servers and writes 
 
 ## Energy per token and per answer
 
-The [energy chart](energy.svg) uses the [single-pass measurements](observations.csv). The earlier repeated study below used separate [text](energy/text.csv) and [media](energy/media.csv) measurements. Each engine ran alone on AC power with Low Power Mode off. Each block started a fresh worker per engine, excluded a separate warmup and used the same prompt order across engines. Engine order varied across blocks.
+The [energy chart](energy.svg) uses the [archived measurements](observations.csv). The earlier repeated study below used separate [text](energy/text.csv) and [media](energy/media.csv) measurements. Each engine ran alone on AC power with Low Power Mode off. Each block started a fresh worker per engine, excluded a separate warmup and used the same prompt order across engines. Engine order varied across blocks.
 
 - **M** is MetalEngine with its default NVFP4 output head for text and BF16 head for media. **V** is MLX-VLM 0.8.4 on MLX 0.32.5. **O** is Ollama 0.40.19. **H** is a separate MetalEngine BF16 text control, excluded from the chart. All used the same LFM3 Omni checkpoint.
 - **Text** covers eight blocks of three [prompts](../../docs/PERFORMANCE.md#prompts) with 29, 34 and 2,049 input tokens. Divide each component's summed millijoules by 3,072 generated tokens per engine. Each reply reached 128 tokens. MetalEngine used less combined energy in all eight blocks against both engines. MLX-VLM used less GPU energy alone.

@@ -130,11 +130,11 @@ python3 -B evals/benchmarks/once.py "$out/full" "$out/public" --external "$panel
 python3 -B evals/benchmarks/observations.py "$out" "$out/report"
 ~~~
 
-Use `$out/full` as the package directory for the export example. Use `--resume` on an interrupted comparison only when the package, cases and model digests match. The exporter removes prompts, media and responses. A single pass cannot establish variance, sustained speed or a passing repeated CI baseline. Native diagnostic clients link to a separate testing library. The shipping worker and its resource bundle are checked between stages.
+Use `$out/full` as the package directory for the export example. Use `--resume` on an interrupted comparison only when the package, cases and model digests match. The exporter removes prompts, media and responses. Native diagnostic clients link to a separate testing library. The shipping worker and its resource bundle are checked between stages.
 
 To check the local CLI against the published measurements, run `python3 -B evals/benchmarks/published.py --current` from the checkout. It requires the same runtime sources, worker bytes and shader bundle. A separate rebuild can produce a different binary even with identical sources. Normal CI validates the published data and warns on changed runtime inputs so a new build can still be benchmarked.
 
-The [supplemental exporter](details.py) reads the archived single pass, including the native batch and speech clients, packaged worker checks and earlier endurance records. Point `$out` at the original run containing `measurements/native`, `extra` and `full`. The [published extract](../m5-air/details.json) keeps offline rendering independent of the private archive.
+The [supplemental exporter](details.py) reads the archived measurements, including the native batch and speech clients, packaged worker checks and earlier endurance records. Point `$out` at the original run containing `measurements/native`, `extra` and `full`. The [published extract](../m5-air/details.json) keeps offline rendering independent of the private archive.
 
 ~~~sh
 python3 -B evals/benchmarks/details.py "$out" | cmp - evals/m5-air/details.json

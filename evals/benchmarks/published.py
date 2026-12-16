@@ -29,7 +29,7 @@ def check_claims(readme):
             raise ValueError(f"Check decode headline at {n}")
         if llama["MetalEngine"][key]["decodeTPS"] <= llama["llama.cpp"][key]["decodeTPS"]:
             raise ValueError(f"Check paired llama.cpp decode claim at {n}")
-    for label in ("Archived single-pass comparisons", "separate precision run",
+    for label in ("Archived comparisons", "separate precision run",
                   "benchmark workers differ from the v0.1.0 download", "evals/benchmarks/PROTOCOL.md"):
         if label not in readme:
             raise ValueError("Missing measurement scope: " + label)
