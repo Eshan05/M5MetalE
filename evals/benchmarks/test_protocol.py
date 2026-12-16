@@ -101,6 +101,32 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checks.read()
 
+    @unittest.skipUnless(sys.platform == "darwin", "M5 release prerequisites")
+    def test_release_preflight(self):
+        import os
+        from unittest.mock import patch
+        import measurement
+        with TemporaryDirectory() as temp, patch.dict(os.environ, METALENGINE_GGUF=temp):
+            root = Path(temp)
+            for name in ("llama-server", "text.gguf", "media.gguf"):
+                (root / name).write_bytes(name.encode())
+            with patch("shutil.which", return_value=str(root / "llama-server")), patch.multiple(
+                measurement.artifacts, GGUF=digest(root/"text.gguf"), PROJECTOR=digest(root/"media.gguf")
+            ):
+                self.assertEqual(measurement.llama_config().gguf, root/"text.gguf")
+                (root/"media.gguf").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    measurement.llama_config()
+
+            with patch.object(sys, "argv", ["suite.py", "release", temp]):
+                import suite
+            with patch.object(suite, "stage", side_effect=StopIteration) as stage, patch(
+                "measurement.power_reader", return_value=lambda: dict(ac=True, lowPower=0, thermal=0)
+            ):
+                with self.assertRaises(StopIteration):
+                    suite.measure_release()
+                self.assertEqual(stage.call_args.args[0], "endurance")
+
     def test_invalid_measurements(self):
         plan, rows = sample()
         validate(plan, rows)

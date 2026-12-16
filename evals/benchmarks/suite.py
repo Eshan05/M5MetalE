@@ -126,7 +126,7 @@ def measure_release():
     current, soak = TEMP / "current", TEMP / "soak"
     if TIER == "release":
         from measurement import Conditions
-        conditions = Conditions(TEMP, True)
+        conditions = Conditions(strict=True)
         conditions.settle()
     stage("endurance", "zsh", AIR / "endurance.zsh", soak, "--four-rows")
     if TIER == "release":

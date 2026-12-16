@@ -1,6 +1,7 @@
 """Local inference adapters. Only parent-observed text events enter streaming statistics."""
 from contextlib import contextmanager, closing
 import json
+import os
 from pathlib import Path
 import re
 import shutil
