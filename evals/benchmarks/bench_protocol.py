@@ -309,4 +309,3 @@ def independent(old, new, higher=False):
         y = median(right(new))
         samples.append(y/x if higher else x/y)
     return verdict(result, samples)
-
