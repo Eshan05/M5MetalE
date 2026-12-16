@@ -4,6 +4,10 @@
 
 ## Single-pass comparison
 
+These figures describe archived benchmark builds. The published v0.1.0 CLI worker has a different SHA-256 from the primary, precision and llama.cpp benchmark workers. The [release protocol](../evals/benchmarks/PROTOCOL.md) ties future reports to a specific package.
+
+In the original context sweep, Ollama reused prompt prefixes after the fresh 32K case, including 8,192 tokens at 16K. MetalEngine disabled text prefix reuse. The 1K worker lifetime peak also included the earlier 32K case. Use the historical curve for observed decode rates only. It cannot establish isolated prefill latency or a flat memory curve. The 128-token cap measures output speed, independent of answer completeness.
+
 The original three-engine comparison, decode and energy charts, media comparison and answer scores in the [README](../README.md) use [278 measurements](../evals/m5-air/observations.csv) from one packaged worker with [recorded hashes](../evals/m5-air/observations.json). The main matrix has 134 observations. Another 144 cover [48 external prompts](../evals/benchmarks/#diagnostic-coverage). MetalEngine, Ollama 0.40.19 and MLX-VLM 0.8.4 each received one timed request per supported case after warmup. The machine was on AC during the comparison. Engine order was fixed. These observations describe a single pass and do not estimate run-to-run variability.
 
 - **Text.** The eight code prompts use 128 output tokens. MetalEngine uses the NVFP4 head with INT8 full-attention cache. MLX-VLM uses its converted checkpoint with a BF16 head and cache. The chart uses decode rates from the engine adapters. Complete response time includes prompt processing. The 2K case ran with the shorter prompts and the other seven lengths ran with a 32K context.
@@ -19,9 +23,9 @@ The two MLX-VLM columns in the README use the same MetalEngine measurements from
 |---|---:|---:|---:|
 | Decode at 256 tokens | 120.6 tok/s | 84.6 tok/s | 111.1 tok/s |
 | Decode at 32K | 93.9 tok/s | 51.2 tok/s | 60.6 tok/s |
-| 2K review · full reply | 1.64 s | 2.37 s | 2.10 s |
+| 2K review · 128 tokens | 1.64 s | 2.37 s | 2.10 s |
 | 32K review · first text | 15.86 s | 22.16 s | 22.72 s |
-| 32K review · full reply | 17.21 s | 24.64 s | 24.81 s |
+| 32K review · 128 tokens | 17.21 s | 24.64 s | 24.81 s |
 | Image question | 1.01 s | 1.03 s | 1.04 s |
 | Spoken question + image | 1.28 s | 1.46 s | 1.46 s |
 | 32K review · peak memory | 1.63 GB | 5.04 GB | 6.84 GB |

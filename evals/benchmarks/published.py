@@ -29,12 +29,13 @@ def check_claims(readme):
             raise ValueError(f"Check decode headline at {n}")
         if llama["MetalEngine"][key]["decodeTPS"] <= llama["llama.cpp"][key]["decodeTPS"]:
             raise ValueError(f"Check paired llama.cpp decode claim at {n}")
-        # Each comparison must beat both other engines at the same prompt length.
-        if "32-0" in readme or "32–0" in readme:
-            for field in ("firstTextMS", "wall", "processPeakMB"):
-                if not all(rows["MetalEngine"][key][field] < rows[e][key][field]
-                           for e in ("Ollama", "MLX-VLM")):
-                    raise ValueError(f"Check {field} headline at {n}")
+    for label in ("Archived single-pass comparisons", "separate precision run",
+                  "benchmark workers differ from the v0.1.0 download", "evals/benchmarks/PROTOCOL.md"):
+        if label not in readme:
+            raise ValueError("Missing measurement scope: " + label)
+    for claim in ("zero accuracy tax", "zero throttling", "sota local", "32–0"):
+        if claim in readme.casefold():
+            raise ValueError("Unsubstantiated claim: " + claim)
     if len(EXCERPTS) != 8 or "all eight decode tests" not in readme:
         raise ValueError("Missing context sweep claim")
     lead = readme.split("## Results on the M5 Air", 1)[1].split("## Quick start", 1)[0]
@@ -52,7 +53,7 @@ def check_claims(readme):
         raise ValueError("32K first text advantage")
     if f"**{review['processPeakMB']/1000:.2f} GB** of peak memory" not in lead:
         raise ValueError("32K peak memory")
-    if f"32K code review in {review['wall']:.2f} s" not in lead:
+    if f"128 tokens on the 32K code prompt in {review['wall']:.2f} s" not in lead:
         raise ValueError("32K completion time")
 
 
@@ -123,15 +124,17 @@ def check_current(root, meta):
 
 def check(current=False):
     readme = (ROOT / "README.md").read_text()
-    check_claims(readme)
-    check_details(readme)
+    from release_page import check_page
+    historical = check_page(ROOT, readme)
+    check_claims(historical)
+    check_details(historical)
     check_performance_notes((ROOT / "docs/PERFORMANCE.md").read_text())
     meta = json.loads((AIR / "observations.json").read_bytes())
     if current:
         check_current(ROOT, meta)
         print("Runtime sources, CLI worker and packaged shaders match")
     elif artifacts.runtime_digest(ROOT) != meta["runtimeSHA256"]:
-        print("WARNING: runtime sources changed since the README benchmark")
+        print("Archived figures only. Current runtime differs from the recorded build.")
     print(f"README matches 278 main, 51 Q8, 34 llama.cpp and 14 resident memory observations. "
           f"Main worker SHA-256 {meta['worker']}")
 

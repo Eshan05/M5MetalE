@@ -219,10 +219,10 @@ def paired_table(rows, engines, memory=None):
 def workloads(measure, links=True):
     measure("Decode at 256 tokens", lambda r: r["review-256"]["decodeTPS"], "tok/s", 1)
     measure("Decode at 32K", lambda r: r["review-32585"]["decodeTPS"], "tok/s", 1)
-    measure("2K review · full reply", lambda r: r["review-2049"]["wall"], "s")
+    measure("2K review · 128 tokens", lambda r: r["review-2049"]["wall"], "s")
     measure("32K review · first text", lambda r: r["review-32585"]["firstTextMS"]/1000, "s")
     review = "[32K review](docs/PERFORMANCE.md#decode-speed-by-context-length)" if links else "32K review"
-    measure(f"{review} · full reply",
+    measure(f"{review} · 128 tokens",
             lambda r: r["review-32585"]["wall"], "s")
     for name, key in (("Image question", "image"), ("Spoken question + image", "mixed")):
         measure(f"[{name}](#images-audio-and-memory)" if links else name, lambda r: mean(r[n]["wall"] for n in GROUPS[key]), "s")

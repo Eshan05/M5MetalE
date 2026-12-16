@@ -62,16 +62,18 @@ def comparison(title):
             legend(548, 21, "amber", "Ollama")]
 
 
-def overview():
-    series = {e: {n: cases[f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
-              for e, cases in load().items()}
-    paired = load_llama()
-    series["llama.cpp"] = {n: paired["llama.cpp"][f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
+def overview(series=None):
+    measured = series is not None
+    if series is None:
+        series = {e: {n: cases[f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
+                  for e, cases in load().items()}
+        paired = load_llama()
+        series["llama.cpp"] = {n: paired["llama.cpp"][f"review-{n}"]["decodeTPS"] for n in EXCERPTS}
     title = "LFM3 Omni 2B on Apple M5 Air"
     lengths = list(EXCERPTS)
     longest = lengths[-1]
     reference = max(("Ollama", "MLX-VLM", "llama.cpp"), key=lambda e: series[e][longest])
-    metal = paired["MetalEngine"][f"review-{longest}"]["decodeTPS"] if reference == "llama.cpp" else series["MetalEngine"][longest]
+    metal = series["MetalEngine"][longest] if measured else paired["MetalEngine"][f"review-{longest}"]["decodeTPS"] if reference == "llama.cpp" else series["MetalEngine"][longest]
     gain = metal / series[reference][longest] - 1
     desc = "Decode speed in tokens per second. " + " ".join(
         f"{length:,} inputs: " + ", ".join(f"{e} {rates[length]:.1f}" for e, rates in series.items()) + "."
@@ -110,10 +112,12 @@ svg { color: #19222e }
     ]
     xs = [180 + 96*i for i in range(len(lengths))]
 
-    def y(rate):
-        return round(290 - (rate-40)*2.45, 1)
+    step = max(1, int(max(max(r.values()) for r in series.values())/5)+1) if measured else 20
 
-    for tick in range(40, 121, 20):
+    def y(rate):
+        return round(290-rate*204/(step*5), 1) if measured else round(290 - (rate-40)*2.45, 1)
+
+    for tick in (range(0, step*6, step) if measured else range(40, 121, 20)):
         chart += [f'<path class="grid" d="M144 {y(tick)}H890"/>', label(128, y(tick)+6, tick, "meta", "end")]
     chart.append(label(16, 319, "Input tokens", "meta"))
     for x, length in zip(xs, lengths, strict=True):
@@ -134,7 +138,7 @@ svg { color: #19222e }
     for i, (engine, style) in enumerate((("MetalEngine", "metal"), ("Ollama", "ollama"),
                                           ("MLX-VLM", "mlx"), ("llama.cpp", "cpp"))):
         rates = series[engine]
-        if not all(40 <= r <= 125 for r in rates.values()):
+        if not measured and not all(40 <= r <= 125 for r in rates.values()):
             raise ValueError("Adjust the context chart scale")
         points = [(x, y(rates[n])) for x, n in zip(xs, lengths, strict=True)]
         coords = " ".join(f"{x},{top}" for x, top in points)
@@ -287,6 +291,8 @@ if __name__ == "__main__":
     if args.check:
         readme = (HERE.parents[1] / "README.md").read_text()
         embedded = re.findall(r"!\[[^\]]+\]\(evals/m5-air/([^/)]+\.svg)\)", readme)
+        if "(evals/published/overview.svg)" in readme:
+            embedded.insert(0,"overview.svg")
         if sorted(embedded) != sorted(charts) or embedded[0] != "overview.svg":
             raise SystemExit("Embed each M5 chart once in the README, with the context sweep first")
     for filename, draw in charts.items():
