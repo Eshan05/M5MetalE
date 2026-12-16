@@ -130,6 +130,9 @@ def generate(case):
 
 def replay(tape):
     """Score every vocabulary entry on the same history. Never sample the next input."""
+    # The Omni wrapper replaces media placeholder logits with -inf for sampling.
+    # Compare the complete, unmasked text projection before both argmax masks.
+    from mlx_vlm.models.lfm3.language import LanguageModel
     forced, prompt = tape["forced"], tape["prompt"]
     ref = np.memmap(tape["reference"], mode="r", dtype="<f4").reshape(len(forced), -1)
     cache = lm.make_cache()
@@ -144,7 +147,8 @@ def replay(tape):
     errors, predictions, elapsed = [], [], []
     for row, token in zip(ref, forced, strict=True):
         start = time.perf_counter()
-        logits = lm(mx.array([[previous]]), cache=cache).logits[0, -1].astype(mx.float32)
+        output = LanguageModel.__call__(lm, mx.array([[previous]]), cache=cache)
+        logits = output.logits[0, -1].astype(mx.float32)
         mx.eval(logits)
         elapsed.append((time.perf_counter()-start)*1000)
         values = np.array(logits, dtype=np.float32, copy=True)
