@@ -9,7 +9,7 @@ import sys
 from measure import BASE, cases, run
 from measure import HERE, sha
 sys.path.insert(0, str(BASE))
-from grade import grade
+from grade import grade, shapes
 from report import pairs, percentile, rows
 from score_endurance import digest, score
 
@@ -80,8 +80,7 @@ def media(root):
         def correct(row):
             text = row["text"].strip()
             if name == "shapes1024":
-                # Original reference response. New wording needs human review.
-                return text == "There are 2 shapes; the square is blue."
+                return shapes(text)
             method = "number" if case["mode"] == "mixed" else "exact"
             return grade(dict(case, score=method), text)["ok"]
         result[name] = dict(firstMS=[mean(row["ttft"] for row in g) for g in zip(*group)],

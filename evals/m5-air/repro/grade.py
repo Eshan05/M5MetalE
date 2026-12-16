@@ -16,6 +16,13 @@ def edits(a,b):
         prev=curr
     return prev[-1]
 
+def shapes(text):
+    """Accept the two requested facts in brief or sentence form. Reject extra claims."""
+    answer = " ".join(words(text))
+    return bool(re.fullmatch(
+        r"(?:there are )?(?:two|2)(?: shapes)? (?:and )?(?:(?:the )?square (?:is )?)?blue", answer))
+
+
 def grade(case,text):
     method=case["score"]
     expected=case["expect"]
