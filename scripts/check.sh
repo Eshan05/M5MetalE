@@ -10,8 +10,16 @@ export PYTHONDONTWRITEBYTECODE=1
 unset PYTHONOPTIMIZE
 swift --version
 python3 --version
-swift build -c release -j 3
+if [[ -n ${METAL_CANDIDATE:-} ]]; then
+    # Build the library and the independent diagnostic tool, never the CLI.
+    swift build -c release -j 3 --product metal-engine
+else
+    swift build -c release -j 3
+fi
 bin=$(swift build -c release --show-bin-path)
+if [[ -n ${METAL_CANDIDATE:-} ]]; then
+    python3 -B evals/benchmarks/candidate.py "$METAL_CANDIDATE" "$bin/lfm3-check"
+fi
 if [[ -n ${METAL_RELEASE_MANIFEST:-} ]]; then
     python3 -B evals/benchmarks/artifacts.py "$bin" "$METAL_RELEASE_MANIFEST"
 fi
@@ -56,11 +64,17 @@ cp agent/{serve,protocol,batching,native}.py "$stage/agent/"
 cp -R "$bin/lfm3-check" "$bin/$bundle" "$stage/.build/release/"
 (
     cd "$tmp"
-    COPYFILE_DISABLE=1 tar -czf "$archive" MetalEngine
+    if [[ -n ${METAL_CANDIDATE:-} ]]; then
+        cp "$METAL_CANDIDATE" "$archive"
+    else
+        COPYFILE_DISABLE=1 tar -czf "$archive" MetalEngine
+    fi
     shasum -a 256 "$archive" > "$archive.sha256"
     shasum -a 256 -c "$archive.sha256"
     tar -xzf "$archive" -C unpacked
 )
+python3 -B evals/benchmarks/candidate.py "$tmp/$archive" "$tmp/checked-worker"
+cmp "$bin/lfm3-check" "$tmp/checked-worker"
 cli="$tmp/unpacked/MetalEngine"
 worker="$cli/.build/release/lfm3-check"
 resources="$cli/.build/release/$bundle"

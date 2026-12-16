@@ -7,13 +7,11 @@ import struct
 
 import numpy as np
 
-from artifacts import digest
+from artifacts import digest, GGUF, PROJECTOR
 from compare import collect
 
 HEADER = "2f331b2b55babf81a54c9400f7d0904dcaf5369d414a470a4d6859a77b7e7202"
-GGUF = "faee30fb688d077a32074f948b0ff24df3711d5225d14480522a7a87a73a7729"
 MEDIA_HEADER = "1ca85e2cf7d827d10ad3ce6715f040b32592a0fe7a64ab1ca0f60d59c6b8094d"
-PROJECTOR = "1800c20a0679321507db95b2d0d5e4a9f8451067b1db6c8ac392c39e60326948"
 NAMES = {
     "attn_norm": "operator_norm", "post_attention_norm": "post_operator_norm",
     "post_ffw_norm": "post_ffn_norm", "ffn_norm": "ffn_norm",
