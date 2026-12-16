@@ -4,7 +4,7 @@
 
 The inventory groups active evaluations by purpose. A row can cover many cases. Use the [previous inventory](https://github.com/Eshan05/M5MetalE/blob/eb0c53edf0f61e1a2d8d8483ee9f6098ce8ba600/evals/INVENTORY.tsv) to trace retired experiments.
 
-[Run the M5 benchmark suite](benchmarks/) for hardware measurements, the two external engines and comparisons with previous snapshots.
+[Run the M5 benchmark suite](benchmarks/) for hardware measurements and comparisons against prior snapshots, Ollama, MLX-VLM and llama.cpp. See the [benchmark protocol](benchmarks/PROTOCOL.md) for release evidence.
 
 Use one split per run and report each separately.
 

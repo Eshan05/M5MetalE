@@ -128,8 +128,15 @@ def benchmark(worker, args):
 
 
 def main():
+    if sys.argv[1:2] == ["benchmark"]:
+        driver = Path(__file__).resolve().parent / "scripts/benchmark.py"
+        if not driver.is_file():
+            raise ValueError("The benchmark suite requires the source checkout. Use 'bench' for CLI timings.")
+        os.execv(sys.executable, [sys.executable, "-B", str(driver), *sys.argv[2:]])
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
+    if (Path(__file__).resolve().parent / "scripts/benchmark.py").is_file():
+        actions.add_parser("benchmark", help="run the M5 benchmark protocol (see benchmark --help)")
     listen = actions.add_parser("listen", help="transcribe one utterance from raw PCM or the microphone",
                                 description="Read up to 20 s of raw 16 kHz mono signed 16-bit little-endian PCM on stdin.")
     listen.add_argument("--mic", action="store_true", help="use the default mic, press Return to finish")

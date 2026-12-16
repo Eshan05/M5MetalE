@@ -19,9 +19,6 @@ jobs:
     name: Build, test and package
     runs-on: macos-26
     timeout-minutes: 20
-    outputs:
-      artifact: ${{ steps.bundle.outputs.artifact-id }}
-      revision: ${{ steps.build.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,13 +26,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - id: build
-        run: |
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          ./scripts/check.sh
+      - run: ./scripts/check.sh
       - name: Save verified CLI for release
         if: github.event_name == 'push' && github.ref_type == 'tag'
-        id: bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ github.run_attempt }}
@@ -44,33 +37,4 @@ jobs:
             .build/dist/MetalEngine-macos-arm64.tar.gz.sha256
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 7
-
-  draft:
-    name: Draft GitHub release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.check.outputs.artifact }}
-          merge-multiple: true
-      - name: Verify tag and checksum, then create draft
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          REVISION: ${{ needs.check.outputs.revision }}
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$REVISION" ]] || exit 1
-          archive=MetalEngine-macos-arm64.tar.gz
-          sha256sum --check "$archive.sha256"
-          gh release create "$tag" "$archive" "$archive.sha256" \
-            --verify-tag --draft --title "MetalEngine $tag" --generate-notes
+          retention-days: 30

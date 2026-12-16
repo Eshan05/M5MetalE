@@ -10,8 +10,11 @@ import artifacts
 import compare as bench
 from context_curve import EXCERPTS
 
-MODE, DEST, *previous = sys.argv[1:]
+TIER, DEST, *previous = sys.argv[1:]
+MODE = {"regression": "smoke", "release": "full"}.get(TIER, TIER)
 OUT = Path(DEST)
+if TIER in ("release", "regression", "smoke"):
+    OUT = OUT / "diagnostics"
 PY = [sys.executable, "-B"]
 AIR = Path("evals/m5-air")
 CLIENTS = AIR / "clients"
@@ -55,11 +58,14 @@ def pin_build(info):
         pinned["release"] = json.loads(manifest.read_bytes())
         bundle = Path(".build/dist/MetalEngine-macos-arm64.tar.gz")
         shutil.copyfile(bundle, OUT / bundle.name)
+        shutil.copyfile(str(bundle) + ".sha256", OUT / (bundle.name + ".sha256"))
         info["packageSHA256"] = artifacts.digest(OUT / bundle.name)
+        if info.get("candidateSHA256", info["packageSHA256"]) != info["packageSHA256"]:
+            raise ValueError("Candidate archive changed during staging")
         shutil.copyfile(".build/http-queue.jsonl", OUT / "http-queue.jsonl")
         shutil.copyfile(".build/video-accuracy.json", OUT / "video-accuracy.json")
     guard("release")
-    if MODE != "smoke":
+    if MODE != "smoke" or TIER == "regression":
         stage("diagnostic-library", "swift", "build", "-c", "release", "-j", "3",
               "--target", "MetalEngine", "--scratch-path", testing.parent, "-Xswiftc", "-enable-testing")
         os.environ["METAL_TEST_LIB"] = str(testing)
@@ -118,7 +124,13 @@ def prepare():
 
 def measure_release():
     current, soak = TEMP / "current", TEMP / "soak"
+    if TIER == "release":
+        from measurement import Conditions
+        conditions = Conditions(TEMP, True)
+        conditions.settle()
     stage("endurance", "zsh", AIR / "endurance.zsh", soak, "--four-rows")
+    if TIER == "release":
+        conditions.read()
     for name in SUITES:
         stage(name, *PY, CLIENTS / "measure.py", current, name)
     stage("preserve", *PY, CLIENTS / "preserve.py", current, soak, OUT / "evidence")
@@ -165,14 +177,24 @@ def extras():
 
 
 def main():
+    # Spawned bootstrap workers import this module without starting a suite.
+    if TIER in ("release", "regression", "smoke"):
+        OUT.mkdir()
+        shutil.copyfile(OUT.parent / "revision.json", OUT / "revision.json")
     info = json.loads((OUT / "revision.json").read_bytes())
+    if TIER == "release":
+        from measurement import llama_config
+        if info["dirty"] or not info.get("candidateSHA256"):
+            raise ValueError("Release requires a clean checkout and a trusted package")
+        llama_config()
+    if info.get("historicalRuntime") and artifacts.runtime_digest(Path.cwd()) != artifacts.FIRST_RUNTIME:
+        raise ValueError("Use v0.1.0 runtime sources for the historic archive")
     info.update(mode=MODE, runtimeSHA256=artifacts.runtime_digest(Path.cwd()),
                 model=bench.collect.run.METADATA["checkpointManifestSHA256"],
                 mlxModel=bench.check_models(), macOS=output("sw_vers", "-productVersion"),
                 swift=output("swift", "--version").splitlines()[0],
                 ollama=output("ollama", "--version").splitlines()[-1],
-                mlx=output(bench.PYTHON, "-c", "from importlib.metadata import version; "
-                           "import cv2, tokenizers, mlx_vlm; print(version('mlx'), version('mlx-vlm'))"),
+                mlx=bench.mlx_version(TEMP / "mlx-bytecode"),
                 python=sys.version.split()[0])
     groups = bench.matrix(MODE != "smoke", TEMP)
     info["workload"] = bench.workload_digest(groups)
@@ -181,7 +203,7 @@ def main():
         panel = Path(os.environ.get("METALENGINE_PUBLIC", Path.home() / "Dev/Data/MetalEngine/public-v1")).resolve()
         external = load(panel)
         info["publicWorkload"] = bench.workload_digest(external)
-    if previous:
+    if previous and TIER == "full":
         from results import regressions
         regressions(dict(run=info, schema=1, checks={}), json.loads(Path(previous[0]).read_bytes()))
     battery, power = output("pmset", "-g", "batt"), output("pmset", "-g")
@@ -208,6 +230,11 @@ def main():
         stage("stream-archive", *PY, REVIEW / "score.py")
     (OUT / "plan.json").write_text(json.dumps(plan, indent=2))
     pin_build(info)
+    if TIER in ("smoke", "regression", "release"):
+        import experiment
+        prepared = experiment.prepare(TIER, OUT.parent, TEMP, info, Path(previous[0]) if previous else None)
+    if TIER in ("smoke", "regression"):
+        return experiment.run(TIER, OUT.parent, info, prepared)
     if MODE != "plan":
         bench.compare(groups, FULL, OUT)
         guard("matrix")
@@ -232,8 +259,12 @@ def main():
         extras()
     guard("report")
     from results import report
-    report(OUT, info, groups, Path(previous[0]) if previous else None)
+    report(OUT, info, groups, Path(previous[0]) if TIER == "full" and previous else None)
+    if TIER == "release":
+        guard("protocol")
+        experiment.run(TIER, OUT.parent, info, prepared)
 
 
 if __name__ == "__main__":
-    main()
+    with bench.mlx_bytecode(TEMP / "mlx-bytecode"):
+        main()

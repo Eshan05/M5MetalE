@@ -142,7 +142,7 @@ def trials(api, pool, arm, rounds):
         rows = [f.result() for f in futures]
         duration = clock()-start
         print(json.dumps(dict(arm=arm, case="four", trial=i, rows=rows,
-                              burst_tok_s=round(sum(r["tokens"] for r in rows)/duration,2))), flush=True)
+                              seconds=duration, burst_tok_s=round(sum(r["tokens"] for r in rows)/duration,2))), flush=True)
         signal = threading.Event()
         first = pool.submit(run, api, prompts[0], 128, signal)
         check(signal.wait(8), "first client did not stream")

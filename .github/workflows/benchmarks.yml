@@ -1,5 +1,5 @@
 name: M5 benchmarks
-run-name: M5 ${{ inputs.suite }}
+run-name: M5 v4 ${{ inputs.suite }}
 on:
   workflow_dispatch:
     inputs:
@@ -7,11 +7,16 @@ on:
         type: choice
         description: Benchmark scope
         required: true
-        default: full
-        options: [full, smoke]
+        default: regression
+        options: [smoke, regression, reference, release]
       baseline:
-        description: Successful master run ID (blank selects latest matching run, published uses checked-in data alone)
-        required: false
+        description: Smoke or regression run ID, or the v0.1.0 reference run ID for the first v4 release
+        type: string
+      tag:
+        description: Release only, existing version tag on this master commit
+        type: string
+      candidate_run:
+        description: Release only, successful MetalEngine CI run ID for the tag push
         type: string
 
 permissions:
@@ -22,69 +27,224 @@ concurrency:
   group: dedicated-m5
   cancel-in-progress: false
 
+env:
+  SUITE: ${{ inputs.suite }}
+  TAG: ${{ inputs.tag }}
+  CANDIDATE: ${{ inputs.candidate_run }}
+  GH_REPO: ${{ github.repository }}
+
 jobs:
+  resolve:
+    if: github.ref == 'refs/heads/master' && github.ref_protected && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    outputs:
+      archive: ${{ steps.resolve.outputs.archive }}
+      prior: ${{ steps.resolve.outputs.prior }}
+      published: ${{ steps.resolve.outputs.published }}
+      snapshot_sha: ${{ steps.resolve.outputs.snapshot_sha }}
+      package_sha: ${{ steps.resolve.outputs.package_sha }}
+    steps:
+      - name: Resolve trusted inputs before scheduling the M5
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          [[ "$SUITE" =~ ^(smoke|regression|reference|release)$ ]]
+          api="repos/$GH_REPO/actions"
+          if [[ "$SUITE" == release ]]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$CANDIDATE" =~ ^[0-9]+$ ]]
+            [[ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" == "$GITHUB_SHA" ]]
+            candidate=$(gh api "$api/runs/$CANDIDATE")
+            attempt=$(jq -er --arg sha "$GITHUB_SHA" --arg tag "$TAG" --arg repo "$GH_REPO" '
+              select(.path == ".github/workflows/ci.yml" and .event == "push" and
+                .head_repository.full_name == $repo and .conclusion == "success" and
+                .head_sha == $sha and .head_branch == $tag) | .run_attempt' <<< "$candidate")
+            archive=$(gh api "$api/runs/$CANDIDATE/artifacts" |
+              jq -er --arg name "cli-$attempt" '[.artifacts[] | select(.name == $name and .expired == false)] |
+                select(length == 1) | .[0].id')
+            echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          else
+            [[ -z "$TAG" && -z "$CANDIDATE" ]]
+          fi
+          if [[ "$SUITE" == reference ]]; then
+            [[ -z "$BASELINE" ]]
+            exit 0
+          fi
+          previous_suite=$SUITE
+          if [[ "$SUITE" == release ]]; then
+            release=$(gh api "repos/$GH_REPO/releases/latest")
+            previous=$(jq -er '.tag_name' <<< "$release")
+            [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$TAG" ]]
+            if [[ "$previous" == v0.1.0 ]]; then
+              [[ -n "$BASELINE" ]] || { echo "Supply a successful v0.1.0 reference run"; exit 1; }
+              echo "package_sha=66d6670e5ebb81bb1120ceec2a7dab3767bd33ac31cc2bfea20375c8b609ab0e" >> "$GITHUB_OUTPUT"
+              previous_suite=reference
+            else
+              [[ -z "$BASELINE" ]]
+              for asset in snapshot.json MetalEngine-macos-arm64.tar.gz; do
+                sha=$(jq -er --arg asset "$asset" '[.assets[] | select(.name == $asset)] |
+                  select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$")) | .[7:]' <<< "$release")
+                if [[ "$asset" == snapshot.json ]]; then key=snapshot_sha; else key=package_sha; fi
+                echo "$key=$sha" >> "$GITHUB_OUTPUT"
+              done
+              echo "published=$previous" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [[ -z "$BASELINE" ]]; then
+            BASELINE=$(gh api "$api/workflows/benchmarks.yml/runs?branch=master&event=workflow_dispatch&status=success&per_page=100" \
+              --jq "[.workflow_runs[] | select(.display_title == \"M5 v4 $SUITE\")][0].id // empty")
+          fi
+          if [[ -n "$BASELINE" ]]; then
+            [[ "$BASELINE" =~ ^[0-9]+$ && "$BASELINE" != "$GITHUB_RUN_ID" ]]
+            gh api "$api/runs/$BASELINE" | jq -e --arg title "M5 v4 $previous_suite" '
+              .path == ".github/workflows/benchmarks.yml" and .head_branch == "master" and
+              .event == "workflow_dispatch" and .conclusion == "success" and .display_title == $title'
+            echo "prior=$BASELINE" >> "$GITHUB_OUTPUT"
+          fi
+
   measurements:
-    if: github.ref == 'refs/heads/master' && github.ref_protected
+    needs: resolve
     environment: m5-benchmarks
     runs-on: [self-hosted, macOS, ARM64, m5]
-    timeout-minutes: 360
-    env:
-      SUITE: ${{ inputs.suite }}
+    timeout-minutes: 720
+    outputs:
+      evidence: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select successful same-suite baseline
+      - name: Fetch published reference package
+        if: inputs.suite == 'reference'
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BASELINE: ${{ inputs.baseline }}
-        shell: bash
         run: |
           set -euo pipefail
-          echo "OUT=$RUNNER_TEMP/m5-results" >> "$GITHUB_ENV"
-          [[ "$SUITE" == smoke || "$SUITE" == full ]] || exit 1
-          if [[ "$BASELINE" == published ]]; then exit 0; fi
-          if [[ -n "$BASELINE" ]]; then
-            [[ "$BASELINE" =~ ^[0-9]+$ ]] || exit 1
-            id=$(gh api "repos/$GH_REPO/actions/runs/$BASELINE" --jq \
-              'select(.path == ".github/workflows/benchmarks.yml" and .head_branch == "master" and .event == "workflow_dispatch" and .conclusion == "success") | .id')
-            [[ "$id" == "$BASELINE" ]] || exit 1
+          git fetch --no-tags "https://github.com/$GH_REPO.git" refs/tags/v0.1.0
+          gh release download v0.1.0 --pattern 'MetalEngine-macos-arm64.tar.gz*' --dir "$RUNNER_TEMP/candidate" --clobber
+      - name: Load pinned comparison
+        if: needs.resolve.outputs.prior != '' || needs.resolve.outputs.published != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIOR: ${{ needs.resolve.outputs.prior }}
+          PUBLISHED: ${{ needs.resolve.outputs.published }}
+          PACKAGE_SHA: ${{ needs.resolve.outputs.package_sha }}
+          SNAPSHOT_SHA: ${{ needs.resolve.outputs.snapshot_sha }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/prior-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ -n "$PUBLISHED" ]]; then
+            gh release download "$PUBLISHED" --pattern snapshot.json --dir "$dir"
+            echo "$SNAPSHOT_SHA  $dir/snapshot.json" | shasum -a 256 -c -
           else
-            id=$(gh api "repos/$GH_REPO/actions/workflows/benchmarks.yml/runs?branch=master&event=workflow_dispatch&status=success&per_page=100" \
-              --jq "[.workflow_runs[] | select(.display_title == \"M5 $SUITE\")][0].id // empty")
+            name=$SUITE
+            if [[ "$SUITE" == release ]]; then name=reference; fi
+            gh run download "$PRIOR" --name "m5-$name" --dir "$dir"
           fi
-          if [[ -n "$id" ]]; then
-            gh run download "$id" --name "m5-$SUITE" --dir "$RUNNER_TEMP/prior"
-            test -s "$RUNNER_TEMP/prior/snapshot.json"
+          test -s "$dir/snapshot.json"
+          if [[ "$SUITE" == release ]]; then
+            python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["run"]["packageSHA256"] != sys.argv[2])' "$dir/snapshot.json" "$PACKAGE_SHA"
           fi
+          echo "SNAPSHOT=$dir/snapshot.json" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.suite == 'release'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+          artifact-ids: ${{ needs.resolve.outputs.archive }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
       - name: Measure the checked-out revision
         shell: bash
         run: |
           set -euo pipefail
+          out="$RUNNER_TEMP/m5-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "OUT=$out" >> "$GITHUB_ENV"
           set --
-          if [[ -f "$RUNNER_TEMP/prior/snapshot.json" ]]; then
-            set -- --baseline "$RUNNER_TEMP/prior/snapshot.json"
+          if [[ -n "${SNAPSHOT:-}" ]]; then set -- --baseline "$SNAPSHOT"; fi
+          if [[ "$SUITE" == reference ]]; then
+            SUITE=release
+            set -- --establish-baseline
           fi
-          python3 -B scripts/benchmark.py "$SUITE" "$OUT" "$@"
+          if [[ "$SUITE" == release ]]; then
+            set -- "$@" --package "$RUNNER_TEMP/candidate/MetalEngine-macos-arm64.tar.gz"
+          fi
+          python3 -B scripts/benchmark.py "$SUITE" "$out" "$@"
       - name: Report results
         if: always()
-        shell: bash
         run: |
-          if [[ -f "$OUT/summary.md" ]]; then
-            cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -s "$OUT/summary.md" ]]; then
+            sed -n '1,40p' "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            echo 'Full tables and trial evidence are in the workflow artifact.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Incomplete run. No performance comparison is valid.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        id: upload
+        if: always() && env.OUT != ''
         with:
           name: m5-${{ inputs.suite }}
           overwrite: true
           path: |
-            ${{ runner.temp }}/m5-results/summary.md
-            ${{ runner.temp }}/m5-results/snapshot.json
-            ${{ runner.temp }}/m5-results/completed.json
-            ${{ runner.temp }}/m5-results/plan.json
-          if-no-files-found: warn
+            ${{ env.OUT }}/summary.md
+            ${{ env.OUT }}/snapshot.json
+            ${{ env.OUT }}/completed.json
+            ${{ env.OUT }}/plan.json
+            ${{ env.OUT }}/trials.json
+            ${{ env.OUT }}/diagnostic-trials.json
+            ${{ env.OUT }}/baseline.json
+            ${{ env.OUT }}/measurements.md
+            ${{ env.OUT }}/comparison.svg
+          if-no-files-found: error
           retention-days: 90
+
+  draft:
+    needs: [resolve, measurements]
+    if: inputs.suite == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+          artifact-ids: ${{ needs.resolve.outputs.archive }}
+          merge-multiple: true
+          path: candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.measurements.outputs.evidence }}
+          merge-multiple: true
+          path: evidence
+      - name: Recompute the report and draft the verified package
+        env:
+          PRIOR: ${{ needs.resolve.outputs.prior }}
+          PREVIOUS: ${{ needs.resolve.outputs.published || 'v0.1.0' }}
+          PACKAGE_SHA: ${{ needs.resolve.outputs.package_sha }}
+          SNAPSHOT_SHA: ${{ needs.resolve.outputs.snapshot_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=MetalEngine-macos-arm64.tar.gz
+          (cd candidate && sha256sum --check "$archive.sha256")
+          test -s evidence/baseline.json
+          [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$PREVIOUS" ]]
+          if [[ "$PREVIOUS" == v0.1.0 ]]; then
+            gh run download "$PRIOR" --name m5-reference --dir prior
+            cmp prior/snapshot.json evidence/baseline.json
+          else
+            echo "$SNAPSHOT_SHA  evidence/baseline.json" | sha256sum -c -
+          fi
+          jq -e --arg sha "$PACKAGE_SHA" '.run.packageSHA256 == $sha' evidence/baseline.json
+          python3 -B evals/benchmarks/release_page.py evidence "candidate/$archive" "$GITHUB_SHA" "$TAG" --check
+          [[ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh release create "$TAG" "candidate/$archive" "candidate/$archive.sha256" \
+            evidence/{plan.json,trials.json,diagnostic-trials.json,baseline.json,completed.json,snapshot.json,summary.md,measurements.md,comparison.svg} \
+            --verify-tag --draft --title "MetalEngine $TAG" --notes-file evidence/measurements.md
