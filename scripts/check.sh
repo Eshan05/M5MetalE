@@ -60,7 +60,7 @@ bundle=MetalEngine_MetalEngine.bundle
 stage="$tmp/MetalEngine"
 mkdir -p "$stage/agent" "$stage/.build/release" "$tmp/unpacked"
 cp metal LICENSE "$stage/"
-cp agent/{serve,protocol,batching,native}.py "$stage/agent/"
+cp agent/{serve,protocol,batching,native,generate}.py "$stage/agent/"
 cp -R "$bin/lfm3-check" "$bin/$bundle" "$stage/.build/release/"
 (
     cd "$tmp"
@@ -98,9 +98,13 @@ if [[ ${1:-} == --m5 ]]; then
     "$bin/metal-engine"
     "$cli/metal" bench --runs 2 --max-tokens 16
     python3 -B evals/m5-air/http/verify.py "$cli/metal" | tee .build/http-queue.jsonl
-    python3 evals/opencode/verify.py CLI
+    python3 evals/opencode/verify.py CLI OpenCodeImages PrefixRetention.test_long_prompt_branches
     python3 evals/multimodal/listen.py
+    horizon=$(mktemp -d "$PWD/.build/horizon.XXXXXXXX")
+    python3 -B evals/horizon.py "$horizon/results" --worker "$worker" --report-only
+    echo "Development conversation results in $horizon/results"
     swift evals/multimodal/video.swift "$tmp/video"
+    python3 -B evals/m5-air/http/history.py "$cli/metal" "$tmp/video/full.mp4"
     cp "$tmp/video/accuracy.json" .build/video-accuracy.json
 fi
 

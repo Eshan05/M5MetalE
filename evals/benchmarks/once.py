@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 
 import artifacts
+from candidate import STATIC
 import compare as bench
 from context_curve import EXCERPTS
 from results import compare_requests, lines
@@ -31,7 +32,7 @@ def unpack(package, info, target):
     with tarfile.open(archive) as tar:
         tar.extractall(target, filter="data")
     root = target / "MetalEngine"
-    for rel in ["metal", "agent/serve.py", "agent/protocol.py", "agent/batching.py", "agent/native.py"]:
+    for rel in STATIC:
         if (root / rel).read_bytes() != (bench.ROOT / rel).read_bytes():
             raise ValueError(f"Launcher changed: {rel}")
     binary = root / ".build/release"

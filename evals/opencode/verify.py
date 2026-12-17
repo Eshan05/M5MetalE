@@ -3,7 +3,9 @@ import base64
 import http.client
 import json
 from pathlib import Path
+import struct
 import subprocess
+import zlib
 import sys
 import threading
 import unittest
@@ -18,6 +20,12 @@ def fragment(text):
 
 
 class Protocol(unittest.TestCase):
+    def test_provider_inputs(self):
+        for images, expected in [(False, ["text"]), (True, ["text", "image"])]:
+            model = serve.provider("http://127.0.0.1", images=images)["models"]["omni"]
+            self.assertEqual(model["capabilities"]["input"], expected)
+            self.assertTrue(model["capabilities"]["tools"])
+
     def test_tool_boundaries(self):
         decoder = Decoder({"count": {"parameters": {"required": ["n"], "properties": {"n": {"type": "integer"}}}}})
         for item in (125019, "\n", 125021, "count>\n", 125023, "n>\n7\n", 125024, "\n", 125022, "\n", 125020):
@@ -49,7 +57,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual("".join(map(decoder.push, parts)), "₹")
 
 
-class Live(unittest.TestCase):
+class Loopback(unittest.TestCase):
     flags = ()
 
     @classmethod
@@ -75,6 +83,8 @@ class Live(unittest.TestCase):
             conn.request("POST", "/v1/chat/completions", body=json.dumps(payload), headers=headers)
         return conn.getresponse()
 
+
+class Live(Loopback):
     def test_auth_and_bounds(self):
         self.assertEqual(self.request(key="wrong").status, 401)
         self.assertEqual(json.load(self.request())["data"][0]["id"], serve.MODEL)
@@ -144,6 +154,42 @@ class Live(unittest.TestCase):
 
 class Prepared(Live):
     flags = ("--prepared", "--fast-head")
+
+
+class OpenCodeImages(Loopback):
+    flags = ("--chat-images",)
+
+    @staticmethod
+    def image(rgb):
+        def chunk(key, data):
+            return struct.pack(">I", len(data)) + key + data + struct.pack(">I", zlib.crc32(key + data))
+        header = struct.pack(">IIBBBBB", 512, 512, 8, 2, 0, 0, 0)
+        pixels = zlib.compress((bytes([0]) + bytes(rgb) * 512) * 512)
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+        url = "data:image/png;base64," + base64.b64encode(png).decode()
+        return dict(type="image_url", image_url=dict(url=url))
+
+    def test_media_isolated_from_text_and_other_images(self):
+        seed = [dict(role="user", content="Remember ALPHA. Only reply OK.")]
+        first = json.load(self.request(seed))
+        total = None
+        for color, rgb in [("blue", (0,0,255)), ("red", (255,0,0))]:
+            history = [dict(role="user", content=[self.image(rgb), dict(type="text", text="Remember this.")]),
+                       dict(role="assistant", content="OK."),
+                       dict(role="user", content="What color is the image? Reply with the color only.")]
+            result = json.load(self.request(history))
+            self.assertEqual(result["usage"]["prompt_tokens_details"]["cached_tokens"], 0)
+            count = result["usage"]["prompt_tokens"]
+            if total is not None:
+                self.assertEqual(count, total)
+            total = count
+            self.assertIn(color, result["choices"][0]["message"]["content"].lower())
+        for part in [dict(type="input_audio", input_audio=dict(format="wav", data="")),
+                     dict(type="image_url", image_url=dict(url="data:image/png;base64,iVBORw0KGgo="))]:
+            self.assertEqual(self.request([dict(role="user", content=[part])]).status, 400)
+        continuation = seed + [first["choices"][0]["message"], dict(role="user", content="Repeat the word.")]
+        resumed = json.load(self.request(continuation))
+        self.assertGreater(resumed["usage"]["prompt_tokens_details"]["cached_tokens"], 0)
 
 
 class PrefixRetention(unittest.TestCase):

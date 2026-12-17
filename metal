@@ -155,6 +155,10 @@ def main():
         if name == "serve":
             cmd.add_argument("--port", type=int, default=8080)
             cmd.add_argument("--serial", action="store_true", help="single text worker with prefix reuse")
+            cmd.add_argument("--media-cache-mib", type=int, default=0,
+                             help="Shared RAM budget for session-scoped visual features (0–64 MiB, default 0)")
+            cmd.add_argument("--no-tail-checkpoint", action="store_true",
+                             help="Disable the extra long-prompt checkpoint in serial chat")
             cmd.add_argument("--prefix-cache-mib", type=int,
                              help="Serial inactive prefix budget in MiB (0–4096, default 64)")
             continue
@@ -186,14 +190,20 @@ def main():
     if args.four_rows:
         flags.append("--four-rows")
     if args.command == "serve":
+        if args.no_tail_checkpoint:
+            if not args.serial:
+                parser.error("--no-tail-checkpoint requires --serial")
+            flags.append("--no-tail-checkpoint")
         if args.prefix_cache_mib is not None and not args.serial:
             parser.error("--prefix-cache-mib requires --serial")
         if args.prefix_cache_mib is None:
             args.prefix_cache_mib = 64
         if not 0 <= args.prefix_cache_mib <= 4096:
             parser.error("Use 0–4096 MiB for the prefix cache")
+        if not 0 <= args.media_cache_mib <= 64 or (args.serial and args.media_cache_mib):
+            parser.error("Use 0–64 MiB for the visual cache in continuous mode only")
         worker = (Worker(*flags, f"--prefix-cache-mib={args.prefix_cache_mib}") if args.serial
-                  else BatchWorker(WORKER, *flags[1:]))
+                  else BatchWorker(WORKER, *flags[1:], f"--media-cache-mib={args.media_cache_mib}"))
         key = os.environ.pop("METALENGINE_KEY", "")
         if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
             parser.error("Set METALENGINE_KEY to a random token of at least 32 printable ASCII characters")

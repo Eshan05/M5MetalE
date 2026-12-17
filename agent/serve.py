@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-session OpenCode 2 provider for the local Metal LFM3 worker."""
+"""OpenCode 2 provider for the local Metal LFM3 worker."""
 import argparse
 import contextlib
 import hmac
@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import secrets
 import select
+import signal
 import socketserver
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,7 @@ import threading
 import time
 import uuid
 
+import generate
 import native
 from batching import BatchWorker, Busy
 from protocol import Decoder, compact, render, require
@@ -25,20 +28,26 @@ MODEL = "lfm3-omni:latest"
 WORKER = Path(__file__).resolve().parents[1] / ".build/release/lfm3-check"
 
 
-def provider(url):
+def provider(url, *, images=False, generate_content=False):
+    inputs = ["text", "image"] if images else ["text"]
+    if generate_content:
+        inputs = ["text", "image", "audio", "video"]
     return dict(name="MetalEngine", env=["METALENGINE_KEY"],
-                package="@opencode/ai/providers/openai-compatible",
-                settings=dict(baseURL=url + "/v1"),
+                package="@opencode/ai/providers/google" if generate_content else "@opencode/ai/providers/openai-compatible",
+                settings=dict(baseURL=url + ("/v1beta" if generate_content else "/v1")),
                 models={"omni": dict(modelID=MODEL, name="LFM3 Omni · Metal",
                                      limit=dict(context=32768, output=2048),
-                                     capabilities=dict(tools=True, input=["text"], output=["text"],
-                                                       temperature=False))})
+                                     capabilities=dict(tools=True, output=["text"],
+                                                       input=inputs,
+                                                       temperature=False,
+                                                       reasoning=dict(supported=False)))})
 
 
 class Worker:
     def __init__(self, *flags):
         self.flags = flags
         self.lock = threading.Lock()
+        self.last_finished = time.monotonic()
         self.proc = None
 
     def start(self):
@@ -102,21 +111,37 @@ class Worker:
                     else:
                         self.close()
         finally:
+            self.last_finished = time.monotonic()
             self.lock.release()
 
 
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
-    def __init__(self, port=0, worker=None):
+    def __init__(self, port=0, worker=None, *, idle_seconds=None):
+        self.idle_seconds = idle_seconds
         super().__init__(("127.0.0.1", port), Chat)
         self.url = "http://127.0.0.1:" + str(self.server_address[1])
         self.key = secrets.token_hex(32)
         self.worker = worker or Worker()
+        self.chat_images = isinstance(self.worker, Worker) and "--chat-images" in self.worker.flags
+        self.generate_content = isinstance(self.worker, Worker) and "--chat-media" in self.worker.flags
         self.closing = threading.Event()
         self.auxiliary = threading.BoundedSemaphore(1)
         self.uploads = threading.BoundedSemaphore(4)
-        self.scratch = tempfile.TemporaryDirectory(prefix="metale-http-") if isinstance(self.worker, BatchWorker) else None
+        movies = self.generate_content or isinstance(self.worker, BatchWorker)
+        self.scratch = tempfile.TemporaryDirectory(prefix="metale-http-") if movies else None
+
+    def service_actions(self):
+        # Called by serve_forever, including during periods with no connections.
+        worker = self.worker
+        if self.idle_seconds is None or not worker.lock.acquire(blocking=False):
+            return
+        try:
+            if worker.proc is not None and time.monotonic() - worker.last_finished >= self.idle_seconds:
+                worker.close()
+        finally:
+            worker.lock.release()
 
     def server_close(self):
         self.closing.set()
@@ -133,6 +158,10 @@ class Chat(BaseHTTPRequestHandler):
         pass  # No prompts, headers or client paths in logs.
 
     def authorized(self):
+        if self.server.generate_content:
+            keys = self.headers.get_all("x-goog-api-key", [])
+            return (self.headers.get("Origin") is None and len(keys) == 1 and keys[0].isascii()
+                    and hmac.compare_digest(keys[0], self.server.key))
         value = self.headers.get("Authorization", "")
         return not self.headers.get("Origin") and value.isascii() and hmac.compare_digest(
             value, "Bearer " + self.server.key)
@@ -165,26 +194,54 @@ class Chat(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.fail(401, "Session key required")
         extension = self.path in native.LIMITS and isinstance(self.server.worker, BatchWorker)
-        if not extension and self.path != "/v1/chat/completions":
+        gemini = self.server.generate_content
+        route = f"/v1beta/models/{MODEL}:streamGenerateContent?alt=sse" if gemini else "/v1/chat/completions"
+        if not extension and self.path != route:
             return self.fail(404, "Unknown endpoint")
-        if extension and not self.server.uploads.acquire(blocking=False):
-            return self.fail(429, "Media slots busy")
+        batch = isinstance(self.server.worker, BatchWorker)
+        attachments = batch or self.server.chat_images or gemini
+        upload_slot = False
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            require(0 < length <= native.LIMITS.get(self.path, 2**20)
+            maximum = native.LIMITS.get(self.path, native.LIMITS[native.MEDIA] if attachments else 2**20)
+            require(0 < length <= maximum
                     and len(self.headers.get_all("Content-Length", [])) == 1
                     and not self.headers.get("Transfer-Encoding"), "Expected bounded JSON body")
+            if extension or length > 2**20:
+                upload_slot = self.server.uploads.acquire(blocking=False)
+                if not upload_slot:
+                    return self.fail(429, "Media slots busy")
             body = json.loads(self.rfile.read(length))
+            if gemini:
+                body = generate.translate(body, MODEL)
             require(isinstance(body, dict) and body["model"] == MODEL, "Unknown model")
             require(type(body.get("stream", False)) is bool and isinstance(body.get("stream_options", {}), dict),
                     "Invalid stream options")
             if extension:
                 return native.handle(self, body, WORKER)
-            request, tools = render(body)
+            parts = []
+            request, tools = render(body, attachments=parts if attachments else None)
+            session = native.cache_session(body)
             require(all(isinstance(s, str) or type(s) is int for s in request["pieces"]), "Invalid text")
-            compact(request).encode()
-            with self.server.worker.turn(request, self.connection) as lines:
-                self.complete(body, tools, lines)
+            text_size = len(compact(request).encode())
+            require(length <= 2**20 or (parts and text_size <= 2**20),
+                    "Chat text exceeds 1 MiB")
+            with contextlib.ExitStack() as stack:
+                if parts:
+                    if not upload_slot:
+                        upload_slot = self.server.uploads.acquire(blocking=False)
+                        if not upload_slot:
+                            return self.fail(429, "Media slots busy")
+                    directory = None
+                    if batch or gemini:
+                        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=self.server.scratch.name)))
+                    else:
+                        require(all(part["type"] == "image_url" for _, part in parts),
+                                "OpenCode accepts inline images only")
+                    request["attachments"] = native.chat_attachments(parts, directory)
+                    request["cacheSession"] = session
+                with self.server.worker.turn(request, self.connection) as lines:
+                    self.complete(body, tools, lines)
         except Busy:
             self.fail(429, "Worker queue full")
         except ConnectionError:
@@ -203,7 +260,7 @@ class Chat(BaseHTTPRequestHandler):
                 self.fail(503, "Worker unavailable")
 
         finally:
-            if extension:
+            if upload_slot:
                 self.server.uploads.release()
 
     def complete(self, body, tools, lines, transcription=False):
@@ -212,7 +269,11 @@ class Chat(BaseHTTPRequestHandler):
             return self.fail(400, "Invalid or unsupported media")
         if start == "error context":
             return self.fail(400, "Prompt exceeds the 32768-token context")
-        _, count, cached = start.split()
+        _, count, cached, *visual = start.split()
+        details = {"cached_tokens": int(cached)}
+        if visual:
+            hits, misses = map(int, visual)
+            details.update(visual_cache_hits=hits, visual_cache_misses=misses)
         meta = dict(id="chatcmpl-" + uuid.uuid4().hex, model=MODEL, created=int(time.time()))
         decoder = Decoder(tools)
         parts = []
@@ -221,22 +282,27 @@ class Chat(BaseHTTPRequestHandler):
             self.sse(dict(meta, object="chat.completion.chunk",
                           choices=[dict(index=0, delta=delta, finish_reason=finish)]))
 
+        gemini = self.server.generate_content
         if body.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.streaming = True
-            chunk(dict(role="assistant"))
+            if not gemini:
+                chunk(dict(role="assistant"))
         for line in lines:
             if line.startswith("done "):
                 _, reason, generated = line.split()
                 break
             text = decoder.push(line)
             if text:
-                parts.append(text)
-                if self.streaming:
+                if gemini:
+                    self.sse(generate.event([dict(text=text)]))
+                elif self.streaming:
                     chunk(dict(content=text))
+                else:
+                    parts.append(text)
         if transcription:
             return self.reply(200, dict(text="".join(parts)))
         require(decoder.state == "text" or reason == "length", "Incomplete tool call")
@@ -246,8 +312,10 @@ class Chat(BaseHTTPRequestHandler):
             reason = "tool_calls"
         usage = dict(prompt_tokens=int(count), completion_tokens=int(generated),
                      total_tokens=int(count) + int(generated),
-                     prompt_tokens_details={"cached_tokens": int(cached)})
-        if self.streaming:
+                     prompt_tokens_details=details)
+        if gemini:
+            self.sse(generate.final(calls, reason, usage))
+        elif self.streaming:
             for index, call in enumerate(calls):
                 chunk(dict(tool_calls=[dict(call, index=index)]))
             chunk({}, reason)
@@ -262,15 +330,60 @@ class Chat(BaseHTTPRequestHandler):
                                  choices=[dict(index=0, message=message, finish_reason=reason)]))
 
 
+def service_key(path):
+    with path.open("rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("The service key must be a private file owned by this user")
+        key = file.read(66).removesuffix(b"\n")
+    if len(key) != 64 or any(c not in b"0123456789abcdef" for c in key):
+        raise ValueError("Expected a 32-byte lowercase hexadecimal service key")
+    return key.decode("ascii")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--generate-content", action="store_true",
+                      help="Use the local OpenCode GenerateContent adapter for images, WAV and MP4/MOV")
+    mode.add_argument("--text-only", action="store_true", help="Disable image input for this session")
+    parser.add_argument("--no-tail-checkpoint", action="store_true",
+                        help="Disable additional checkpoints for long text prompts")
+    parser.add_argument("--service-port", type=int, help="Serve GenerateContent on loopback without launching OpenCode")
+    parser.add_argument("--key-file", type=Path, help="Owner-only key for the persistent service")
+    parser.add_argument("--idle-seconds", type=int, help="Unload an idle service worker after this interval (default 600)")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="OpenCode arguments after --")
-    args = parser.parse_args().args
+    options = parser.parse_args()
+    args = options.args
     if args[:1] == ["--"]:
         args = args[1:]
+    flags = [] if options.text_only else ["--chat-images"]
+    if options.generate_content:
+        flags = ["--chat-media"]
+    if options.no_tail_checkpoint:
+        flags.append("--no-tail-checkpoint")
+    if options.service_port is not None:
+        if not 1024 <= options.service_port <= 65535 or not options.key_file or not options.generate_content or args:
+            parser.error("Service mode requires --generate-content, --service-port 1024–65535 and --key-file only")
+        idle = 600 if options.idle_seconds is None else options.idle_seconds
+        if idle < 1:
+            parser.error("--idle-seconds must be positive")
+        try:
+            key = service_key(options.key_file)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        with Server(options.service_port, Worker(*flags), idle_seconds=idle) as server:
+            server.key = key
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+            with contextlib.suppress(KeyboardInterrupt):
+                server.serve_forever(poll_interval=1)
+        return 0
+    if options.key_file is not None or options.idle_seconds is not None:
+        parser.error("--key-file and --idle-seconds require --service-port")
     config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
-    with Server() as server:
-        config.setdefault("providers", {})["local-metal"] = provider(server.url)
+    with Server(worker=Worker(*flags)) as server:
+        config.setdefault("providers", {})["local-metal"] = provider(
+            server.url, images=server.chat_images, generate_content=server.generate_content)
         config["model"] = "local-metal/omni"
         server.worker.start()
         threading.Thread(target=server.serve_forever, daemon=True).start()
