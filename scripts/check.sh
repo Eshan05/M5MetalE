@@ -60,7 +60,7 @@ bundle=MetalEngine_MetalEngine.bundle
 stage="$tmp/MetalEngine"
 mkdir -p "$stage/agent" "$stage/.build/release" "$tmp/unpacked"
 cp metal LICENSE "$stage/"
-cp agent/{serve,protocol,batching,native,generate}.py "$stage/agent/"
+cp agent/{serve,protocol,batching,native,generate,responses,codex_local}.py "$stage/agent/"
 cp -R "$bin/lfm3-check" "$bin/$bundle" "$stage/.build/release/"
 (
     cd "$tmp"

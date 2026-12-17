@@ -21,6 +21,7 @@ import uuid
 
 import generate
 import native
+import responses
 from batching import BatchWorker, Busy
 from protocol import Decoder, compact, render, require
 
@@ -158,6 +159,10 @@ class Chat(BaseHTTPRequestHandler):
         pass  # No prompts, headers or client paths in logs.
 
     def authorized(self):
+        if self.path == responses.ROUTE and self.server.generate_content:
+            keys = self.headers.get_all("Authorization", [])
+            return (self.headers.get("Origin") is None and len(keys) == 1 and keys[0].isascii()
+                    and hmac.compare_digest(keys[0], "Bearer " + self.server.key))
         if self.server.generate_content:
             keys = self.headers.get_all("x-goog-api-key", [])
             return (self.headers.get("Origin") is None and len(keys) == 1 and keys[0].isascii()
@@ -196,7 +201,9 @@ class Chat(BaseHTTPRequestHandler):
         extension = self.path in native.LIMITS and isinstance(self.server.worker, BatchWorker)
         gemini = self.server.generate_content
         route = f"/v1beta/models/{MODEL}:streamGenerateContent?alt=sse" if gemini else "/v1/chat/completions"
-        if not extension and self.path != route:
+        codex = gemini and self.path == responses.ROUTE
+        self.response_stream = None
+        if not extension and not codex and self.path != route:
             return self.fail(404, "Unknown endpoint")
         batch = isinstance(self.server.worker, BatchWorker)
         attachments = batch or self.server.chat_images or gemini
@@ -212,7 +219,10 @@ class Chat(BaseHTTPRequestHandler):
                 if not upload_slot:
                     return self.fail(429, "Media slots busy")
             body = json.loads(self.rfile.read(length))
-            if gemini:
+            if codex:
+                body, mapping = responses.translate(body, MODEL)
+                self.response_stream = responses.Stream(self.sse, mapping)
+            elif gemini:
                 body = generate.translate(body, MODEL)
             require(isinstance(body, dict) and body["model"] == MODEL, "Unknown model")
             require(type(body.get("stream", False)) is bool and isinstance(body.get("stream_options", {}), dict),
@@ -220,7 +230,7 @@ class Chat(BaseHTTPRequestHandler):
             if extension:
                 return native.handle(self, body, WORKER)
             parts = []
-            request, tools = render(body, attachments=parts if attachments else None)
+            request, tools = render(body, attachments=parts if attachments else None, responses=codex)
             session = native.cache_session(body)
             require(all(isinstance(s, str) or type(s) is int for s in request["pieces"]), "Invalid text")
             text_size = len(compact(request).encode())
@@ -248,13 +258,17 @@ class Chat(BaseHTTPRequestHandler):
             return
         except (ValueError, AttributeError, KeyError, TypeError, RecursionError) as error:
             reason = str(error) if type(error) is ValueError else "Invalid completion request or tool arguments"
-            if self.streaming:
+            if self.streaming and self.response_stream:
+                self.response_stream.failed(reason)
+            elif self.streaming:
                 self.sse({"error": {"message": reason, "type": "invalid_response_error"}})
             else:
                 self.fail(400, reason)
         except (OSError, RuntimeError) as error:
             print("Worker error:", type(error).__name__, file=sys.stderr, flush=True)
-            if self.streaming:
+            if self.streaming and self.response_stream:
+                self.response_stream.failed("Worker error")
+            elif self.streaming:
                 self.sse({"error": {"message": "Worker error", "type": "server_error"}})
             else:
                 self.fail(503, "Worker unavailable")
@@ -289,7 +303,9 @@ class Chat(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.streaming = True
-            if not gemini:
+            if self.response_stream:
+                self.response_stream.start()
+            elif not gemini:
                 chunk(dict(role="assistant"))
         for line in lines:
             if line.startswith("done "):
@@ -297,7 +313,9 @@ class Chat(BaseHTTPRequestHandler):
                 break
             text = decoder.push(line)
             if text:
-                if gemini:
+                if self.response_stream:
+                    self.response_stream.delta(text)
+                elif gemini:
                     self.sse(generate.event([dict(text=text)]))
                 elif self.streaming:
                     chunk(dict(content=text))
@@ -313,7 +331,9 @@ class Chat(BaseHTTPRequestHandler):
         usage = dict(prompt_tokens=int(count), completion_tokens=int(generated),
                      total_tokens=int(count) + int(generated),
                      prompt_tokens_details=details)
-        if gemini:
+        if self.response_stream:
+            self.response_stream.finish(calls, reason, usage)
+        elif gemini:
             self.sse(generate.final(calls, reason, usage))
         elif self.streaming:
             for index, call in enumerate(calls):

@@ -128,6 +128,9 @@ def benchmark(worker, args):
 
 
 def main():
+    if sys.argv[1:2] == ["codex"]:
+        from codex_local import launch
+        sys.exit(launch(sys.argv[2:]))
     if sys.argv[1:2] == ["benchmark"]:
         driver = Path(__file__).resolve().parent / "scripts/benchmark.py"
         if not driver.is_file():
@@ -137,6 +140,7 @@ def main():
     actions = parser.add_subparsers(dest="command", required=True)
     if (Path(__file__).resolve().parent / "scripts/benchmark.py").is_file():
         actions.add_parser("benchmark", help="run the M5 benchmark protocol (see benchmark --help)")
+    actions.add_parser("codex", help="run Codex with a separate local LFM3 Omni profile")
     listen = actions.add_parser("listen", help="transcribe one utterance from raw PCM or the microphone",
                                 description="Read up to 20 s of raw 16 kHz mono signed 16-bit little-endian PCM on stdin.")
     listen.add_argument("--mic", action="store_true", help="use the default mic, press Return to finish")

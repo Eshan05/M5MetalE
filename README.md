@@ -148,7 +148,7 @@ ollama pull lfm3-omni:latest
 - **Chat** with up to 32,768 tokens of context. Use `/reset` to clear the conversation and `/exit` to quit.
 - **Transcribe speech** with [`./metal listen --mic`](docs/USAGE.md#live-transcription). Follow live drafts and press Return for the final transcript.
 - **Benchmark your Mac** with `./metal bench --runs 5 --max-tokens 128`.
-- **Connect an application** through the [local chat completions API](docs/USAGE.md#local-text-api) or launch an [OpenCode session](agent/README.md).
+- **Connect an application** through the [local chat completions API](docs/USAGE.md#local-text-api) or launch a [Codex or OpenCode session](agent/README.md).
 - **Ask follow-up questions** about the same image or video with [session-scoped visual caching](docs/USAGE.md#repeat-media).
 - **Work with media** by [asking a spoken question about an image](docs/USAGE.md#mixed-requests-and-sampled-video), [analyzing video with synchronized sound](#native-video) or [synthesizing speech](docs/USAGE.md#speech-generation).
 - **Query documents** with [source excerpts and identifier verification](docs/USAGE.md#answer-questions-about-a-local-document).

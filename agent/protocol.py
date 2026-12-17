@@ -49,7 +49,7 @@ def tool_description(fn):
     return json.dumps(desc, ensure_ascii=False, allow_nan=False)
 
 
-def render(body, *, attachments=None):
+def render(body, *, attachments=None, responses=False):
     """Translate chat messages to literal strings interleaved with tokenizer control IDs."""
     messages = body["messages"]
     require(isinstance(messages, list) and messages, "Expected messages")
@@ -84,10 +84,21 @@ def render(body, *, attachments=None):
     pending = set()
     for message in messages[len(system):]:
         role = message["role"]
+        if responses and role in ("developer", "system"):
+            require(not pending, "Missing tool result")
+            pieces.extend([124899, "system\n", content(message), 124900, "\n"])
+            continue
         require(role in ("user", "assistant", "tool"), "Unexpected message role")
         pieces.extend([124899, role + "\n"])
-        if role == "user" and attachments is not None and isinstance(message.get("content"), list):
-            require(not pending and not message.get("tool_calls"), "Unexpected user turn")
+        tool_parts = responses and role == "tool"
+        if (role == "user" or tool_parts) and attachments is not None and isinstance(message.get("content"), list):
+            if tool_parts:
+                call_id = message["tool_call_id"]
+                require(call_id in pending, "Unmatched tool result")
+                pending.remove(call_id)
+                pieces.extend([125025, "\n"])
+            else:
+                require(not pending and not message.get("tool_calls"), "Unexpected user turn")
             # Offsets refer to the trusted template, never to marker strings in user text.
             # Merge adjacent text before BPE, just as in a text-only request.
             texts = []
@@ -103,6 +114,8 @@ def render(body, *, attachments=None):
                     attachments.append((len(pieces), part))
             if texts:
                 pieces.append("".join(texts))
+            if tool_parts:
+                pieces.extend(["\n", 125026])
             pieces.extend([124900, "\n"])
             continue
         text = content(message)
