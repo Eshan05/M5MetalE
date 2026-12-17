@@ -24,7 +24,8 @@ struct Turn: Decodable, Sendable {
     let limit: Int
 
     func encode(_ tokenizer: OmniTokenizer) -> ([Int], Int?) {
-        let chunk = LFM3Session.prefillBatchSize
+        let tailCheckpoints = mib > 0 && !flags.contains("--no-tail-checkpoint")
+    let chunk = LFM3Session.prefillBatchSize
         var ids = [124894]
         // Only template controls can delimit the system/tool block. Capture
         // its last complete chunk without changing the prefill partition.
@@ -73,6 +74,7 @@ func runAgentWorker() async throws {
     } ?? 64
     guard (0...4096).contains(mib) else { throw ContinuousBatch.Failure.invalidRequest }
     let cache = try LFM3PrefixCache(model: model, budget: mib * 1024 * 1024)
+    let tailCheckpoints = mib > 0 && !flags.contains("--no-tail-checkpoint")
     let chunk = LFM3Session.prefillBatchSize
     func send(_ message: String) throws {
         try FileHandle.standardOutput.write(contentsOf: Data((message + "\n").utf8))
@@ -93,6 +95,7 @@ func runAgentWorker() async throws {
         }
         let limit = min(turn.limit, capacity - ids.count)
         let session = cache.begin(ids, limit: limit)
+        let checkpointTail = tailCheckpoints && session.length == 0 && ids.count >= 4096
         try send("start \(ids.count) \(session.length)")
         var generated = 0
         var reason = "length"
@@ -113,7 +116,7 @@ func runAgentWorker() async throws {
             let result = try model.forward(tokenIDs: Array(ids[session.length..<end]), session: session,
                                            argmaxOnly: true, suppressing: suppressed)
             if end < ids.count {
-                if end == sharedEnd { cache.checkpoint(ids) }
+                if end == sharedEnd || (checkpointTail && ids.count - end <= chunk) { cache.checkpoint(ids) }
                 continue
             }
             let id = Int(result[0])

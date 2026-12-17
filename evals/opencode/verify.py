@@ -162,6 +162,33 @@ class PrefixRetention(unittest.TestCase):
         self.assertTrue(rest[-1].startswith("done "))
         return int(start.split()[2])
 
+    def test_long_prompt_branches(self):
+        def turn(worker, document, field):
+            request, _ = render(dict(messages=[dict(role="user", content=document + field)], max_tokens=6))
+            with worker.turn(request) as lines:
+                start, *body = lines
+            count, reused = map(int, start.split()[1:])
+            self.assertTrue(body[-1].startswith("done "))
+            return count, reused, body
+
+        # Compare every emitted piece with a fresh prefill. A late edit can
+        # reuse only complete blocks, even after the branch has itself run.
+        document = "Records:" + " record" * 4210 + " Reply with just the following word: "
+        trials = [(document, "OPAL"), (document, "LIME"), (document, "ONYX"),
+                  ("Edited " + document, "ROSE")]
+        reference = self.worker(0)
+        expected = [turn(reference, *case) for case in trials]
+        self.assertTrue(all(count >= 4096 and hit == 0 for count, hit, _ in expected))
+        reference.close()
+        for budget, flags in [(64, ()), (64, ("--no-tail-checkpoint",)), (1, ())]:
+            with self.subTest(budget=budget, flags=flags):
+                worker = serve.Worker("--prepared", "--fast-head", f"--prefix-cache-mib={budget}", *flags)
+                self.addCleanup(worker.close)
+                for i, (case, (count, _, body)) in enumerate(zip(trials, expected)):
+                    hit = (count - 1) // 512 * 512 if budget == 64 and not flags and i in (1, 2) else 0
+                    self.assertEqual(turn(worker, *case), (count, hit, body))
+                worker.close()
+
     def test_entry_limit(self):
         worker = self.worker(256)
         for index in range(17):
