@@ -108,6 +108,9 @@ class GenerateContent(unittest.TestCase):
                 self.assertEqual(chunks[0]["candidates"][0]["content"]["parts"], [{"text": "OK"}])
                 self.assertEqual(chunks[-1]["candidates"][0]["finishReason"], "STOP")
                 self.assertEqual(chunks[-1]["usageMetadata"]["cachedContentTokenCount"], 3)
+                self.assertNotIn("prefixScope", worker.rows[0])
+                send(req, 200, {"x-goog-api-key": server.key, "x-opencode-session-id": "abc"})
+                self.assertEqual(worker.rows[-1]["prefixScope"], "x-opencode-session-id:abc")
                 wave, video = worker.rows[0]["attachments"]
                 self.assertEqual(base64.b64decode(wave["wave"]), wav)
                 self.assertEqual(worker.movie, movie)

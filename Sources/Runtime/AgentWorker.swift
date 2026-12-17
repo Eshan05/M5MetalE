@@ -29,6 +29,7 @@ struct Turn: Decodable, Sendable {
     }
     let attachments: [Attachment]?
     let cacheSession: String?
+    let prefixScope: String?
     let pieces: [Piece]
     let limit: Int
 
@@ -84,6 +85,7 @@ func runAgentWorker() async throws {
     guard (0...4096).contains(mib) else { throw ContinuousBatch.Failure.invalidRequest }
     let cache = try LFM3PrefixCache(model: model, budget: mib * 1024 * 1024)
     let tailCheckpoints = mib > 0 && !flags.contains("--no-tail-checkpoint")
+    let mediaPrefixes = mib > 0 && !flags.contains("--no-media-prefix")
     let chunk = LFM3Session.prefillBatchSize
     func send(_ message: String) throws {
         try FileHandle.standardOutput.write(contentsOf: Data((message + "\n").utf8))
@@ -105,13 +107,21 @@ func runAgentWorker() async throws {
             return
         }
         let limit = min(turn.limit, capacity - ids.count)
-        // Placeholder IDs do not identify image pixels. Keep the text session
-        // intact and use private, request-sized KV for any media history.
+        // Preserve the exact fresh prefill partition. Keep a fallback before
+        // the first attachment so edits can still reuse the tool catalog.
+        var mediaKey: LFM3PrefixCache.MediaKey?
+        var beforeMedia: Int?
+        if mediaPrefixes, let features, let first = features.spans.first, ids.count > chunk,
+           let scope = turn.prefixScope, (1...160).contains(scope.utf8.count) {
+            mediaKey = .init(scope: scope, features: features)
+            beforeMedia = first.startRow / chunk * chunk
+        }
+        let pooled = input == nil || mediaKey != nil
         let session: LFM3Session
-        if input != nil {
-            session = try LFM3Session(engine: model, maxContext: ids.count + limit - 1, fullAttentionCache: .int8)
+        if pooled {
+            session = cache.begin(ids, limit: limit, media: mediaKey)
         } else {
-            session = cache.begin(ids, limit: limit)
+            session = try LFM3Session(engine: model, maxContext: ids.count + limit - 1, fullAttentionCache: .int8)
         }
         // Save only a fresh long prefill. Appending turns already have an
         // exact live prefix. Never change the partition or cache the final token.
@@ -138,7 +148,8 @@ func runAgentWorker() async throws {
             let result = try model.forward(tokenIDs: Array(ids[rows]), session: session,
                                            argmaxOnly: true, media: slice, suppressing: suppressed)
             if end < ids.count {
-                if end == sharedEnd || (checkpointTail && ids.count - end <= chunk) {
+                if end == sharedEnd || end == beforeMedia ||
+                    ((checkpointTail || mediaKey != nil) && ids.count - end <= chunk) {
                     cache.checkpoint(ids)
                 }
                 continue
@@ -160,7 +171,7 @@ func runAgentWorker() async throws {
             }
         }
         if stats { try send("peak " + peakFootprintMB()) }
-        if input == nil { cache.finish(ids, cancelled: reason == "cancelled") }
+        if pooled { cache.finish(ids, cancelled: reason == "cancelled") }
         try send("done \(reason) \(generated)")
     }
     while let line = readLine() {

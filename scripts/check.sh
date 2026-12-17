@@ -104,6 +104,7 @@ if [[ ${1:-} == --m5 ]]; then
     "$cli/metal" bench --runs 2 --max-tokens 16
     python3 -B evals/m5-air/http/verify.py "$cli/metal" | tee .build/http-queue.jsonl
     python3 evals/opencode/verify.py CLI OpenCodeImages PrefixRetention.test_long_prompt_branches
+    python3 -B evals/media_prefix.py
     python3 evals/multimodal/listen.py
     horizon=$(mktemp -d "$PWD/.build/horizon.XXXXXXXX")
     python3 -B evals/horizon.py "$horizon/results" --worker "$worker" --report-only

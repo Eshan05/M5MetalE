@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Metal
 import os
@@ -6,6 +7,30 @@ import os
 /// borrows untouched full-attention rows from those buffers. Before *any*
 /// restore or forward overwrites a borrowed block, save its original bytes.
 package final class LFM3PrefixCache {
+    /// Bind cached rows to the actual model input, not the repeated media IDs.
+    /// A boundary inside a span conservatively requires the entire span to match.
+    /// Digest each projection once, outside the parked state lock.
+    package struct MediaKey {
+        private let scope: SHA256.Digest
+        private let marks: [(start: Int, digest: SHA256.Digest)]
+
+        package init(scope: String, features: MediaFeatures) {
+            precondition(!scope.isEmpty && !features.spans.isEmpty)
+            var hash = SHA256()
+            hash.update(data: Data(scope.utf8))
+            self.scope = hash.finalize()
+            marks = features.spans.map { span in
+                [span.startRow, span.rows, span.values.count].withUnsafeBytes { hash.update(bufferPointer: $0) }
+                span.values.withUnsafeBytes { hash.update(bufferPointer: $0) }
+                return (span.startRow, hash.finalize())
+            }
+        }
+
+        fileprivate func digest(through count: Int) -> SHA256.Digest {
+            marks.last(where: { $0.start < count })?.digest ?? scope
+        }
+    }
+
     // Whole INT8 pages, aligned with the 512-token prefill boundary.
     private static let rows = 128
     private static let maxEntries = 16
@@ -13,6 +38,8 @@ package final class LFM3PrefixCache {
         let tokens: [Int]
         let recurrent: Data
         let shared: Bool
+        let media: SHA256.Digest?
+        var pending: Bool
         var blocks: [Int: Data] = [:]
         var fixedCost: Int { recurrent.count + tokens.count * MemoryLayout<Int>.stride }
         var blockCount: Int { (tokens.count + rows - 1) / rows }
@@ -25,6 +52,7 @@ package final class LFM3PrefixCache {
     private let full: [MTLBuffer]
     private let strideBytes: Int
     private var prefix = [Int]()
+    private var mediaKey: MediaKey?
 
     package init(model: LFM3GPUModel, budget: Int) throws {
         let session = try LFM3Session(engine: model, maxContext: LFM3Session.supportedContext,
@@ -44,16 +72,18 @@ package final class LFM3PrefixCache {
 
     /// Reserve the prompt and every token the worker can consume this turn.
     /// The final prediction is emitted without feeding it back to the model.
-    package func begin(_ ids: [Int], limit: Int) -> LFM3Session {
+    package func begin(_ ids: [Int], limit: Int, media: MediaKey? = nil) -> LFM3Session {
         precondition(!ids.isEmpty && limit > 0 && limit - 1 <= active.maxContext - ids.count)
         let end = ids.count + limit - 1
-        let current = !prefix.isEmpty && ids.count > prefix.count && ids.starts(with: prefix)
+        mediaKey = media
+        let current = media == nil && !prefix.isEmpty && ids.count > prefix.count && ids.starts(with: prefix)
         // All GPU commands on this session have completed. The non-Sendable
         // Metal buffers stay on the worker thread. Pressure only drops entries.
         parked.withLockUnchecked { entries in
             let match = entries.indices.filter {
                 let key = entries[$0].tokens
-                return (!current || key.count > prefix.count) && key.count < ids.count && ids.starts(with: key)
+                return (!current || key.count > prefix.count) && key.count < ids.count
+                    && entries[$0].media == media?.digest(through: key.count) && ids.starts(with: key)
             }.max { entries[$0].tokens.count < entries[$1].tokens.count }
             let hit = match.map { entries.remove(at: $0) }
             let continuing = current && hit == nil
@@ -100,7 +130,18 @@ package final class LFM3PrefixCache {
 
     package func finish(_ ids: [Int], cancelled: Bool) {
         precondition(active.length <= ids.count)
-        prefix = cancelled ? [] : Array(ids.prefix(active.length))
+        if mediaKey != nil {
+            // Only aligned, completed prefill checkpoints may survive media turns.
+            // Never expose a generated suffix through the text-only fast path.
+            mediaKey = nil
+            prefix = []
+            parked.withLock { entries in
+                if cancelled { entries.removeAll { $0.pending } }
+                else { for i in entries.indices { entries[i].pending = false } }
+            }
+        } else {
+            prefix = cancelled ? [] : Array(ids.prefix(active.length))
+        }
     }
 
     private var blockBytes: Int { full.count * strideBytes }
@@ -112,13 +153,15 @@ package final class LFM3PrefixCache {
         let reserved = hit.map { $0.fixedCost + $0.blocks.count * blockBytes } ?? 0
         var remaining = budget - reserved
         let regions = tokens == nil ? [] : recurrentRows()
+        // When switching to a media request, a displaced live prefix is text.
+        let digest = shared ? mediaKey?.digest(through: active.length) : nil
         var save = false
         if let tokens {
             precondition(tokens.count == active.length)
             let fixed = regions.reduce(tokens.count * MemoryLayout<Int>.stride) { $0 + $1.count }
             let cost = fixed + dirty.count(where: { $0 * Self.rows < tokens.count }) * blockBytes
             if cost <= remaining {
-                entries.removeAll { $0.tokens == tokens }
+                entries.removeAll { $0.media == digest && $0.tokens == tokens }
                 remaining -= cost
                 save = true
             }
@@ -135,7 +178,8 @@ package final class LFM3PrefixCache {
             }
         }
         if save, let tokens {
-            entries.append(Entry(tokens: tokens, recurrent: snapshot(regions), shared: shared))
+            entries.append(Entry(tokens: tokens, recurrent: snapshot(regions), shared: shared,
+                                 media: digest, pending: digest != nil))
         }
         var copies: [Int: Data] = [:]
         for i in entries.indices {

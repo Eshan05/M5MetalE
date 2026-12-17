@@ -96,3 +96,43 @@ try autoreleasepool {
         try checkLogits(actual, prefix: system, suffix: suffix, label: "shared checkpoint for branch \(id)")
     }
 }
+
+// A media span crosses a 512-row boundary. Two distinct inputs have exactly
+// the same placeholder IDs. Only the checkpoint before the edit is reusable.
+try autoreleasepool {
+    let pool = try LFM3PrefixCache(model: model, budget: 64 << 20)
+    let width = model.config.hiddenSize
+    let prefix = Array(repeating: 811, count: 200) + Array(repeating: 125031, count: 8)
+    let prompt = prefix + Array(repeating: 811, count: 792) + Array(repeating: 125031, count: 48)
+        + Array(repeating: 253, count: 17)
+    @MainActor func run(_ value: Float, _ scope: String, _ hit: Int, cancel: Bool = false,
+                        earlier: Float = 0.04) throws {
+        let media = MediaFeatures(spans: [
+            .init(startRow: 200, rows: 8, values: [Float](repeating: earlier, count: 8 * width)),
+            .init(startRow: 1000, rows: 48, values: [Float](repeating: value, count: 48 * width))
+        ])
+        let session = pool.begin(prompt, limit: 1, media: .init(scope: scope, features: media))
+        precondition(session.length == hit, "Unexpected media hit at \(session.length), expected \(hit)")
+        while session.length < 1024 {
+            let range = session.length..<(session.length + 512)
+            _ = try model.forward(tokenIDs: Array(prompt[range]), session: session, argmaxOnly: true,
+                                  media: media.slice(range, width: width))
+            pool.checkpoint(prompt)
+        }
+        let end = 1024..<prompt.count
+        let result = try model.forward(tokenIDs: Array(prompt[end]), session: session,
+                                       media: media.slice(end, width: width))
+        pool.finish(prompt, cancelled: cancel)
+        let expected = try model.forward(tokenIDs: prompt, session: LFM3Session(
+            engine: model, maxContext: LFM3Session.supportedContext, fullAttentionCache: .int8), media: media)
+        precondition(result.count > 100_000 && result.map(\.bitPattern) == expected.map(\.bitPattern))
+        print("Media scope \(scope), reused \(hit) rows, matched \(result.count) logits")
+    }
+    try run(0.01, "one", 0)
+    try run(0.01, "one", 1024)
+    try run(0.02, "one", 512)
+    try run(0.02, "one", 0, earlier: 0.05)
+    try run(0.02, "two", 0, cancel: true)
+    try run(0.02, "two", 0)
+    precondition(pool.begin(prompt, limit: 1).length == 0)
+}

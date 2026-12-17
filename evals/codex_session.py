@@ -1,5 +1,6 @@
 """Optional Codex app-server regression with an isolated home and real Metal worker."""
 from pathlib import Path
+import argparse
 import json
 import os
 import queue
@@ -29,7 +30,7 @@ def voice(work, index, words):
     return card, [dict(type="localAudio", path=str(audio))]
 
 
-def check(process, work):
+def check(process, work, voice_prefix):
     messages = queue.Queue()
 
     def collect():
@@ -71,22 +72,30 @@ def check(process, work):
     if session["modelProvider"] != "metalengine" or session["model"] != codex_local.SLUG:
         raise RuntimeError("Wrong provider")
     fixtures = ROOT / "evals/m5-air/repro/fixtures"
-    identifier = "MAPLE-" + str(100 + secrets.randbelow(900))
-    (work / "inventory.txt").write_text(f"The project identifier is {identifier}.")
-    cases = [
-        ("Transcribe the recording. Output only the transcript.",
-         [dict(type="localAudio", path=str(fixtures / "fox396.wav"))], "quick brown fox jumps over the lazy dog"),
-        ("Use cat to read inventory.txt and return the project identifier.", [], identifier),
-        ("What is the amount for the Thermal probe?",
-         [dict(type="localImage", path=str(fixtures / "invoice.png"))], "324"),
-        ("What was the project identifier from earlier? Answer from conversation history.", [], identifier),
-    ]
-    spoken = [
-        ("What is the capital of Japan? Answer with just the city name.", "Tokyo"),
-        ("What is the capital of France? Answer with just the city name.", "Paris"),
-        ("What was the first city you mentioned? Give just its name.", "Tokyo"),
-    ]
-    cases.extend((*voice(work, i, words), target) for i, (words, target) in enumerate(spoken))
+    if voice_prefix:
+        cases = [
+            ("Transcribe this recording exactly, only the transcript.",
+             [dict(type="localAudio", path=str(fixtures / name))], target)
+            for name, target in [("fox396.wav", "The quick brown fox jumps over the lazy dog."),
+                                 ("negation.wav", "Do not reset the east valve. Close the west valve after sunset.")]
+        ]
+    else:
+        identifier = "MAPLE-" + str(100 + secrets.randbelow(900))
+        (work / "inventory.txt").write_text(f"The project identifier is {identifier}.")
+        cases = [
+            ("Transcribe the recording. Output only the transcript.",
+             [dict(type="localAudio", path=str(fixtures / "fox396.wav"))], "quick brown fox jumps over the lazy dog"),
+            ("Use cat to read inventory.txt and return the project identifier.", [], identifier),
+            ("What is the amount for the Thermal probe?",
+             [dict(type="localImage", path=str(fixtures / "invoice.png"))], "324"),
+            ("What was the project identifier from earlier? Answer from conversation history.", [], identifier),
+        ]
+        spoken = [
+            ("What is the capital of Japan? Answer with just the city name.", "Tokyo"),
+            ("What is the capital of France? Answer with just the city name.", "Paris"),
+            ("What was the first city you mentioned? Give just its name.", "Tokyo"),
+        ]
+        cases.extend((*voice(work, i, words), target) for i, (words, target) in enumerate(spoken))
     for index, (prompt, media, target) in enumerate(cases):
         if index == 5:
             rpc(20, "thread/compact/start", threadId=session["thread"]["id"])
@@ -103,16 +112,19 @@ def check(process, work):
         rpc(index + 4, "turn/start", threadId=session["thread"]["id"],
             input=[dict(type="text", text=prompt), *media])
         deadline = time.monotonic() + 75
+        cached = None
         read = False
         answer = ""
         while True:
             event = receive(deadline)
+            if voice_prefix and event.get("method") == "thread/tokenUsage/updated":
+                cached = event["params"]["tokenUsage"]["last"]["cachedInputTokens"]
             if event.get("method") == "item/completed":
                 item = event["params"]["item"]
                 if item["type"] == "agentMessage":
                     answer = item["text"]
                 if item["type"] == "commandExecution":
-                    if index != 1:
+                    if voice_prefix or index != 1:
                         raise RuntimeError("Unexpected shell command")
                     read |= item["status"] == "completed" and identifier in (item.get("aggregatedOutput") or "")
             if event.get("method") == "turn/completed":
@@ -120,14 +132,21 @@ def check(process, work):
                     raise RuntimeError("Turn failed")
                 break
         passed = target.lower() in answer.lower()
-        if index >= 4:
-            passed = answer.casefold().strip(" .!\n*") == target.casefold()
-        if not passed or (index == 1 and not read):
+        if voice_prefix:
+            if cached is None or (cached != 0 if index == 0 else cached < 512):
+                raise RuntimeError(f"Unexpected voice reuse on turn {index+1}: {cached}")
+            print(f"Reused {cached} input tokens", flush=True)
+        if index >= 4 or voice_prefix:
+            passed = answer.casefold().strip(" .!\n*") == target.casefold().strip(" .!\n*")
+        if not passed or (not voice_prefix and index == 1 and not read):
             raise RuntimeError(f"Turn {index+1} failed: {answer[:160]}, verified read={read}")
         print(f"Turn {index+1} passed: {answer[:100]}", flush=True)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--voice-prefix", action="store_true", help="Check two recordings and Codex cache usage")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="metale-codex-test-") as tmp, serve.Server(
             worker=serve.Worker("--chat-media")) as server:
         root = Path(tmp).resolve()
@@ -145,7 +164,7 @@ def main():
             with subprocess.Popen(["codex", "app-server", "--listen", "stdio://"], cwd=work,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as process:
                 try:
-                    check(process, work)
+                    check(process, work, args.voice_prefix)
                 finally:
                     process.stdin.close()
                     try:

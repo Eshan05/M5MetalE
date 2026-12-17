@@ -90,6 +90,15 @@ class Responses(unittest.TestCase):
             self.send({**request(), **bad}, 400)
         self.assertEqual(self.worker.seen, [])
 
+    def test_media_prefix_scope(self):
+        turn = request([dict(role="user", content=[AUDIO])])
+        for headers, expected in [
+                ({}, None), ({"thread-id": "abc"}, "thread-id:abc"),
+                ({"x-opencode-session-id": "abc"}, None),
+                ({"thread-id": "x" * 129}, None)]:
+            self.send(turn, **headers)
+            self.assertEqual(self.worker.seen[-1].get("prefixScope"), expected)
+
     def test_voice_and_history(self):
         path = "/synthetic/1234-abcd-wav.wav"
         note = ('Keep my text. [File: Voice; ref=file_1234]\n<t3_context version="1">\n'

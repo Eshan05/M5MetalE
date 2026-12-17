@@ -250,6 +250,14 @@ class Chat(BaseHTTPRequestHandler):
                                 "OpenCode accepts inline images only")
                     request["attachments"] = native.chat_attachments(parts, directory)
                     request["cacheSession"] = session
+                    if gemini:
+                        # Conversation IDs are cache namespaces, never credentials.
+                        # Missing or ambiguous IDs keep the private session path.
+                        name = "thread-id" if codex else "x-opencode-session-id"
+                        values = self.headers.get_all(name, [])
+                        if (len(values) == 1 and 1 <= len(values[0]) <= 128
+                                and values[0].isascii() and values[0].isprintable() and not values[0].isspace()):
+                            request["prefixScope"] = name + ":" + values[0]
                 with self.server.worker.turn(request, self.connection) as lines:
                     self.complete(body, tools, lines)
         except Busy:
@@ -367,6 +375,8 @@ def main():
     mode.add_argument("--generate-content", action="store_true",
                       help="Use the local OpenCode GenerateContent adapter for images, WAV and MP4/MOV")
     mode.add_argument("--text-only", action="store_true", help="Disable image input for this session")
+    parser.add_argument("--no-media-prefix", action="store_true",
+                        help="Use fresh KV for every multimodal request")
     parser.add_argument("--no-tail-checkpoint", action="store_true",
                         help="Disable additional checkpoints for long text prompts")
     parser.add_argument("--service-port", type=int, help="Serve GenerateContent on loopback without launching OpenCode")
@@ -380,6 +390,8 @@ def main():
     flags = [] if options.text_only else ["--chat-images"]
     if options.generate_content:
         flags = ["--chat-media"]
+    if options.no_media_prefix:
+        flags.append("--no-media-prefix")
     if options.no_tail_checkpoint:
         flags.append("--no-tail-checkpoint")
     if options.service_port is not None:
