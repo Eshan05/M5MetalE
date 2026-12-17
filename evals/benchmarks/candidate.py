@@ -7,7 +7,7 @@ from hashlib import sha256
 
 ARCHIVE = "MetalEngine-macos-arm64.tar.gz"
 WORKER = ".build/release/lfm3-check"
-STATIC = ("metal", "LICENSE", "agent/serve.py", "agent/protocol.py", "agent/batching.py", "agent/native.py", "agent/generate.py", "agent/responses.py", "agent/codex_local.py", "agent/setup_local.py")
+STATIC = ("metal", "LICENSE", "agent/embeddings.py", "agent/serve.py", "agent/protocol.py", "agent/batching.py", "agent/native.py", "agent/generate.py", "agent/responses.py", "agent/codex_local.py", "agent/setup_local.py")
 
 
 def inspect_package(archive, root):

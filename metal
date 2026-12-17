@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project-local LFM3 Omni runtime."""
+"""Project-local MetalEngine runtime."""
 import argparse
 import contextlib
 import json
@@ -13,8 +13,9 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agent"))
+import embeddings
 from batching import BatchWorker
-from serve import MODEL, WORKER, Server, Worker
+from serve import MODEL, WORKER, EmbeddingWorker, Server, Worker
 from protocol import Decoder, render
 
 
@@ -142,6 +143,12 @@ def main():
         actions.add_parser("benchmark", help="run the M5 benchmark protocol (see benchmark --help)")
     actions.add_parser("setup-agents", help="prepare a fresh shared Codex and OpenCode service on macOS")
     actions.add_parser("codex", help="run Codex with a separate local LFM3 Omni profile")
+    embed = actions.add_parser("embed", help="embed text, code or an image with EmbeddingGemma 2")
+    embed.add_argument("text", nargs="?", help="text, or pipe UTF-8 text on stdin")
+    embed.add_argument("--mode", choices=embeddings.MODES, default="raw",
+                       help="use query for search, code-query to find code, document to index either (default: raw)")
+    embed.add_argument("--title", help="optional title in document mode")
+    embed.add_argument("--image", metavar="PATH", help="PNG or JPEG to embed alongside optional text")
     listen = actions.add_parser("listen", help="transcribe one utterance from raw PCM or the microphone",
                                 description="Read up to 20 s of raw 16 kHz mono signed 16-bit little-endian PCM on stdin.")
     listen.add_argument("--mic", action="store_true", help="use the default mic, press Return to finish")
@@ -158,6 +165,9 @@ def main():
         layout.add_argument("--four-rows", action="store_true",
                             help="Experimental M5 four-row NVFP4 down and vocabulary projections")
         if name == "serve":
+            mode = cmd.add_mutually_exclusive_group()
+            mode.add_argument("--embeddings", action="store_true", help="also serve /v1/embeddings")
+            mode.add_argument("--embeddings-only", action="store_true", help="serve only EmbeddingGemma 2, without loading LFM3")
             cmd.add_argument("--port", type=int, default=8080)
             cmd.add_argument("--serial", action="store_true", help="single text worker with prefix reuse")
             cmd.add_argument("--media-cache-mib", type=int, default=0,
@@ -178,6 +188,14 @@ def main():
     args = parser.parse_args()
     if not WORKER.is_file():
         parser.error("Build first with swift build -c release --product lfm3-check")
+    if args.command == "embed":
+        text = args.text
+        if text is None:
+            text = "" if args.image or sys.stdin.isatty() else sys.stdin.read(embeddings.MAX_TEXT+1)
+        body = embeddings.cli_input(text, args.image, args.mode, args.title)
+        with contextlib.closing(EmbeddingWorker()) as worker:
+            print(json.dumps(embeddings.embed(worker, body)))
+        return
     if args.command == "setup-agents":
         import setup_local
         return setup_local.main()
@@ -221,10 +239,16 @@ def main():
             raise KeyboardInterrupt
         signal.signal(signal.SIGINT, stop_server)
         signal.signal(signal.SIGTERM, stop_server)
-        with Server(args.port, worker) as server:
+        encoder = EmbeddingWorker() if args.embeddings or args.embeddings_only else None
+        with Server(args.port, None if args.embeddings_only else worker,
+                    embeddings=encoder, embeddings_only=args.embeddings_only) as server:
             server.key = key
-            server.worker.start()
-            print(f"{MODEL} · {args.head} · {server.url}/v1", file=sys.stderr, flush=True)
+            label = f"{MODEL} · {args.head}"
+            if not args.embeddings_only:
+                server.worker.start()
+            if encoder:
+                label = embeddings.MODEL if args.embeddings_only else label + " + " + embeddings.MODEL
+            print(f"{label} · {server.url}/v1", file=sys.stderr, flush=True)
             server.serve_forever()
         return
     if not 1 <= args.max_tokens <= 32768 or getattr(args, "runs", 1) < 1:

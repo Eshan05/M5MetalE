@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import select
 import signal
+import socket
 import socketserver
 import stat
 import subprocess
@@ -45,6 +46,10 @@ def provider(url, *, images=False, generate_content=False):
 
 
 class Worker:
+    entrypoint = "--agent-worker"
+    buffer_size = 0
+    cancellable = True
+
     def __init__(self, *flags):
         self.flags = flags
         self.lock = threading.Lock()
@@ -54,7 +59,7 @@ class Worker:
     def start(self):
         if self.proc is None or self.proc.poll() is not None:
             self.close()
-            self.proc = subprocess.Popen([WORKER, "--agent-worker", *self.flags], bufsize=0,
+            self.proc = subprocess.Popen([WORKER, self.entrypoint, *self.flags], bufsize=self.buffer_size,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             if self.proc.stdout.readline() != b"ready\n":
                 self.close()
@@ -81,6 +86,7 @@ class Worker:
             remaining = memoryview((compact(request) + "\n").encode())
             while remaining:
                 remaining = remaining[p.stdin.write(remaining):]
+            p.stdin.flush()
             finished = False
 
             def lines():
@@ -103,7 +109,9 @@ class Worker:
                 yield lines()
             finally:
                 # Drain the cancelled response before handing this pipe to anyone else.
-                if not finished and p.poll() is None:
+                if not finished and not self.cancellable:
+                    self.close()
+                elif not finished and p.poll() is None:
                     p.stdin.write(b"\n")
                     while select.select([p.stdout], [], [], 5)[0]:
                         data = p.stdout.readline()
@@ -116,14 +124,103 @@ class Worker:
             self.lock.release()
 
 
+class EmbeddingWorker(Worker):
+    """One encoder, with a separate bounded pipe for interactive text."""
+    def __init__(self):
+        super().__init__()
+        self.index_lock = threading.Lock()
+        self.lifecycle = threading.Lock()
+        self.closed = False
+        self.queries = None
+
+    def start(self):
+        # Called under lifecycle. Each lane has at most one outstanding reply.
+        if self.closed:
+            raise RuntimeError("Embedding worker stopped")
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.close()
+        parent, child = socket.socketpair()
+        with parent, child:
+            fd = child.fileno()
+            self.proc = subprocess.Popen(
+                [WORKER, "--embed-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                pass_fds=(fd,), env=dict(os.environ, METALENGINE_QUERY_FD=str(fd)))
+            self.queries = (parent.makefile("wb"), parent.makefile("rb"))
+        if self.proc.stdout.readline() != b"ready\n":
+            self.close()
+            raise RuntimeError("Embedding worker failed to start")
+
+    def close(self):
+        super().close()
+        if self.queries is not None:
+            for stream in self.queries:
+                stream.close()
+            self.queries = None
+
+    @contextlib.contextmanager
+    def turn(self, request):
+        texts = request.get("texts", [request.get("text", "")])
+        quick = "image" not in request and len(texts) <= 4 and all(len(s.encode()) <= 512 for s in texts)
+        lane = self.lock if quick else self.index_lock
+        if not lane.acquire(timeout=90):
+            raise TimeoutError("Embedding worker busy")
+        try:
+            with self.lifecycle:
+                self.start()
+                proc = self.proc
+                writer, reader = self.queries if quick else (proc.stdin, proc.stdout)
+            try:
+                writer.write((compact(request) + "\n").encode())
+                writer.flush()
+                if not select.select([reader], [], [], 120)[0]:
+                    raise TimeoutError("Embedding worker stalled")
+                line = reader.readline()
+                if not line.startswith((b"done ", b"error ")):
+                    raise RuntimeError("Embedding worker stopped")
+            except BaseException:
+                with self.lifecycle:
+                    if proc is self.proc:
+                        proc.kill()
+                        self.close()
+                raise
+            yield iter([line.decode().rstrip("\n")])
+        finally:
+            self.last_finished = time.monotonic()
+            lane.release()
+
+    def shutdown(self):
+        with self.lock, self.index_lock:
+            self.closed = True
+            self.close()
+
+    def reclaim(self):
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if self.index_lock.acquire(blocking=False):
+                try:
+                    if self.proc and time.monotonic() - self.last_finished >= 600:
+                        self.close()
+                finally:
+                    self.index_lock.release()
+        finally:
+            self.lock.release()
+
+
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
-    def __init__(self, port=0, worker=None, *, idle_seconds=None):
+    def __init__(self, port=0, worker=None, *, idle_seconds=None, embeddings=None, embeddings_only=False):
         self.idle_seconds = idle_seconds
         super().__init__(("127.0.0.1", port), Chat)
         self.url = "http://127.0.0.1:" + str(self.server_address[1])
         self.key = secrets.token_hex(32)
+        self.embeddings = embeddings
+        if embeddings:
+            from embeddings import TextQueue
+            self.embedding_queue = TextQueue(embeddings, self.socket)
+        self.embeddings_only = embeddings_only
         self.worker = worker or Worker()
         self.chat_images = isinstance(self.worker, Worker) and "--chat-images" in self.worker.flags
         self.generate_content = isinstance(self.worker, Worker) and "--chat-media" in self.worker.flags
@@ -135,6 +232,8 @@ class Server(socketserver.ThreadingTCPServer):
 
     def service_actions(self):
         # Called by serve_forever, including during periods with no connections.
+        if self.embeddings:
+            self.embeddings.reclaim()
         worker = self.worker
         if self.idle_seconds is None or not worker.lock.acquire(blocking=False):
             return
@@ -148,6 +247,8 @@ class Server(socketserver.ThreadingTCPServer):
         self.closing.set()
         super().server_close()
         self.worker.close()
+        if self.embeddings:
+            self.embeddings.shutdown()
         if self.scratch:
             self.scratch.cleanup()
 
@@ -189,7 +290,11 @@ class Chat(BaseHTTPRequestHandler):
             return self.reply(200, self.server.worker.status())
         if self.path != "/v1/models":
             return self.fail(404, "Unknown endpoint")
-        self.reply(200, dict(object="list", data=[dict(id=MODEL, object="model", owned_by="local", created=0)]))
+        ids = [] if self.server.embeddings_only else [MODEL]
+        if self.server.embeddings:
+            import embeddings
+            ids.append(embeddings.MODEL)
+        self.reply(200, dict(object="list", data=[dict(id=m, object="model", owned_by="local", created=0) for m in ids]))
 
     def sse(self, data):
         self.wfile.write(("data: " + compact(data) + "\n\n").encode())
@@ -203,7 +308,11 @@ class Chat(BaseHTTPRequestHandler):
         route = f"/v1beta/models/{MODEL}:streamGenerateContent?alt=sse" if gemini else "/v1/chat/completions"
         codex = gemini and self.path == responses.ROUTE
         self.response_stream = None
-        if not extension and not codex and self.path != route:
+        embedding = False
+        if self.server.embeddings:
+            import embeddings
+            embedding = self.path == embeddings.ROUTE
+        if not embedding and (self.server.embeddings_only or (not extension and not codex and self.path != route)):
             return self.fail(404, "Unknown endpoint")
         batch = isinstance(self.server.worker, BatchWorker)
         attachments = batch or self.server.chat_images or gemini
@@ -211,14 +320,18 @@ class Chat(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             maximum = native.LIMITS.get(self.path, native.LIMITS[native.MEDIA] if attachments else 2**20)
+            if embedding:
+                maximum = embeddings.MAX_BODY
             require(0 < length <= maximum
                     and len(self.headers.get_all("Content-Length", [])) == 1
                     and not self.headers.get("Transfer-Encoding"), "Expected bounded JSON body")
-            if extension or length > 2**20:
+            if embedding or extension or length > 2**20:
                 upload_slot = self.server.uploads.acquire(blocking=False)
                 if not upload_slot:
                     return self.fail(429, "Media slots busy")
             body = json.loads(self.rfile.read(length))
+            if embedding:
+                return self.reply(200, embeddings.embed(self.server.embeddings, body, self.server.embedding_queue))
             if codex:
                 body, mapping = responses.translate(body, MODEL)
                 self.response_stream = responses.Stream(self.sse, mapping)
