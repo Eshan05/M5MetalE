@@ -75,6 +75,7 @@ final class MediaEncoder {
     }
 
     struct Input: Sendable {
+        var visualStats: VisualCache.Stats?
         var times = [Double]()
         var info: NativeVideo.Info?
         var media: MediaFeatures? { spans.isEmpty ? nil : MediaFeatures(spans: spans) }
@@ -92,12 +93,12 @@ final class MediaEncoder {
     // Match LFM3-Omni's _video_expansion. One outer span encloses timestamped
     // video pairs and bare audio spans. A separate question is outside it.
     private func encode(_ movie: sending NativeVideo, questionPCM: [Float]?, suffixCount: Int, limit: Int,
-                        session: Data?, into input: inout Input) async throws -> NativeVideo.Info {
+                        session: Data?, standalone: Bool = true, into input: inout Input) async throws -> NativeVideo.Info {
         // Keep two recordings in distinct user turns. The model can then
         // distinguish a follow-up WAV from a continuation of the soundtrack.
         let followUp = !movie.samples.isEmpty && questionPCM != nil
         let separator = followUp ? [124900,207,124899,5922,207] : []
-        if !movie.samples.isEmpty && questionPCM == nil {
+        if standalone && !movie.samples.isEmpty && questionPCM == nil {
             input.ids = [124894,124899] + tokenizer.encode("system\nAnswer questions about the video using what you see and hear.")
                 + [124900,207,124899,5922,207]
         }
@@ -151,6 +152,7 @@ final class MediaEncoder {
             }
         }
         let frames = try await decoded
+        try Task.checkCancellation()
         input.ids.append(125009)
         for i in labels.indices {
             try Task.checkCancellation()
@@ -181,6 +183,70 @@ final class MediaEncoder {
             timestamps: timestamps, soundtrackTokens: ranges.map(\.count), questionTokens: question?.tokens ?? 0)
     }
 
+    private func still(_ data: Data, uploaded: Bool, session: Data?) throws -> Features {
+        if uploaded {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? Int,
+                  let h = props[kCGImagePropertyPixelHeight] as? Int,
+                  w > 0, h > 0, w <= 32_000_000 / h else { throw ContinuousBatch.Failure.invalidRequest }
+        }
+        return try cache.resolve(session, .image(SHA256.hash(data: data))) {
+            try visual(LFM3ImagePreprocess.decodeRGB(data))
+        }
+    }
+
+    private func recording(_ data: Data) throws -> ([Float], Bool) {
+        let (samples, rate, silent) = try LFM3AudioFrontend.decodeWAVWithSilence(data)
+        guard !samples.isEmpty, rate > 0, Double(samples.count) / Double(rate) <= 20 else {
+            throw ContinuousBatch.Failure.invalidRequest
+        }
+        return (LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate), silent)
+    }
+
+    enum HistoryError: Error { case context }
+
+    // Tokenize once, then insert features at their original message boundaries.
+    // The caller supplies all history. No conversation state comes from the cache.
+    func prepareChat(_ turn: Turn) async throws -> Input {
+        guard let parts = turn.attachments, !parts.isEmpty else { throw ContinuousBatch.Failure.invalidRequest }
+        let session = cache.budget > 0 ? try turn.cacheSession.map(cacheSessionID) : nil
+        var offsets = [Int]()
+        let text = turn.encode(tokenizer) { index, offset in
+            while offsets.count < parts.count && parts[offsets.count].at == index {
+                offsets.append(offset)
+            }
+        }.0
+        let capacity = LFM3Session.supportedContext
+        guard text.count < capacity, offsets.count == parts.count else { throw HistoryError.context }
+        var input = Input(ids: [])
+        var cursor = 0
+        for (part, offset) in zip(parts, offsets) {
+            try Task.checkCancellation()
+            input.ids += text[cursor..<offset]
+            cursor = offset
+            if let image = part.image, let data = Data(base64Encoded: image) {
+                input.append(try still(data, uploaded: true, session: session), marker: 125030)
+            } else if let wave = part.wave, let data = Data(base64Encoded: wave) {
+                let (mono, _) = try recording(data)
+                let f = frontend.extract(samples: mono)
+                let rows = try audio.forward(features: f.data, melBins: LFM3AudioFrontend.melBins, frames: f.frames)
+                input.append(rows, marker: 125031)
+            } else if let path = part.video {
+                let movie = try await NativeVideo(path: path, soundtrack: part.soundtrack ?? true, uploaded: true)
+                try Task.checkCancellation()
+                // Do not inject the single-video system prompt over prior turns.
+                _ = try await encode(movie, questionPCM: nil, suffixCount: text.count - cursor,
+                                     limit: turn.limit, session: session, standalone: false, into: &input)
+            } else {
+                throw ContinuousBatch.Failure.invalidRequest
+            }
+            guard input.ids.count + text.count - cursor < capacity else { throw HistoryError.context }
+        }
+        input.ids += text[cursor...]
+        return input
+    }
+
     func prepare(_ request: MediaRequest, uploaded: Bool = false, transcription: Bool = false) async throws -> Input? {
         let session = cache.budget > 0 ? try request.cacheSession.map(cacheSessionID) : nil
         let limit = request.limit ?? 64
@@ -196,26 +262,12 @@ final class MediaEncoder {
         var input = Input()
         var questionPCM: [Float]?
         func still(_ path: String) throws -> Features {
-            let data = try Data(contentsOf: URL(fileURLWithPath: path))
-            if uploaded {
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                      let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                      let w = props[kCGImagePropertyPixelWidth] as? Int,
-                      let h = props[kCGImagePropertyPixelHeight] as? Int,
-                      w > 0, h > 0, w <= 32_000_000 / h else { throw ContinuousBatch.Failure.invalidRequest }
-            }
-            return try cache.resolve(session, .image(SHA256.hash(data: data))) {
-                try visual(LFM3ImagePreprocess.decodeRGB(data))
-            }
+            try self.still(Data(contentsOf: URL(fileURLWithPath: path)), uploaded: uploaded, session: session)
         }
         if let wave = request.wave {
             let data = try Data(contentsOf: URL(fileURLWithPath: wave))
-            let (samples, rate, silent) = try LFM3AudioFrontend.decodeWAVWithSilence(data)
-            guard !samples.isEmpty, rate > 0, Double(samples.count) / Double(rate) <= 20 else {
-                throw ContinuousBatch.Failure.invalidRequest
-            }
+            let (mono, silent) = try recording(data)
             if transcription && silent { return nil }
-            let mono = LFM3AudioFrontend.resample(samples, from: rate, to: LFM3AudioFrontend.sampleRate)
             if native {
                 questionPCM = mono
             } else if let path = request.image {
@@ -235,6 +287,7 @@ final class MediaEncoder {
         }
         if let path = request.video, let frames = request.frames {
             for (i, frame) in try await sampleFrames(path, count: frames, uploaded: uploaded).enumerated() {
+                try Task.checkCancellation()
                 input.ids += tokenizer.encode("Frame \(i + 1): ")
                 let decoded = try LFM3ImagePreprocess.decodeRGB(frame.0)
                 let features = try cache.resolve(session,
@@ -247,6 +300,7 @@ final class MediaEncoder {
             }
         } else if let path = request.video {
             let movie = try await NativeVideo(path: path, soundtrack: request.soundtrack ?? true, uploaded: uploaded)
+            try Task.checkCancellation()
             input.times = movie.times.map(\.seconds)
             input.info = try await encode(movie, questionPCM: questionPCM, suffixCount: suffix.count,
                                            limit: limit, session: session, into: &input)
@@ -315,7 +369,7 @@ private func cacheSessionID(_ value: String) throws -> Data {
     return Data(value.utf8)
 }
 
-@MainActor func runMediaBatch(serial: Bool) async throws {
+func mediaCacheBudget() throws -> Int {
     let flags = CommandLine.arguments.dropFirst(2).filter { $0.hasPrefix("--media-cache-mib") }
     var mib = 0
     if let flag = flags.first {
@@ -325,25 +379,42 @@ private func cacheSessionID(_ value: String) throws -> Data {
             else { throw ContinuousBatch.Failure.invalidRequest }
         mib = size
     }
+    return mib * 1024 * 1024
+}
+
+// Keep the main queue available to receive pressure events between batches.
+private func nextBatchLine() async -> String? {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async { continuation.resume(returning: readLine()) }
+    }
+}
+
+@MainActor func runMediaBatch(serial: Bool) async throws {
+    let budget = try mediaCacheBudget()
     let store = try OllamaModel(name: "lfm3-omni:latest")
     async let vocabulary = OmniTokenizer(store: store, decoding: true)
     let context = try MetalContext()
     let model = try LFM3GPUModel(leanFrom: store, ctx: context)
-    let runner = try await MediaEncoder(store: store, context: context, hiddenSize: model.config.hiddenSize,
-                                        tokenizer: vocabulary, cacheBytes: mib * 1024 * 1024)
+    let tokenizer = try await vocabulary
+    let encoders = MediaResidency<MediaEncoder>()
     let decoder = JSONDecoder()
-    while let line = readLine() {
+    while let line = await nextBatchLine() {
         let bytes = Data(line.utf8)
-        if mib > 0, line.first(where: { !$0.isWhitespace }) == "{" {
+        if budget > 0, line.first(where: { !$0.isWhitespace }) == "{" {
             let command = try decoder.decode([String: String].self, from: bytes)
             guard command.count == 1, let session = command["clearMediaCache"] else {
                 throw ContinuousBatch.Failure.invalidRequest
             }
-            runner.cache.clear(try cacheSessionID(session))
+            let key = try cacheSessionID(session)
+            encoders.current?.cache.clear(key)
             try FileHandle.standardOutput.write(contentsOf: Data("{\"cleared\":true}\n".utf8))
             continue
         }
         let requests = try decoder.decode([MediaRequest].self, from: bytes)
+        let runner = encoders.acquire {
+            MediaEncoder(store: store, context: context, hiddenSize: model.config.hiddenSize,
+                         tokenizer: tokenizer, cacheBytes: budget)
+        }
         let reply = try await runner.run(requests, serial: serial, model: model)
         var data = try JSONEncoder().encode(reply)
         data.append(10)

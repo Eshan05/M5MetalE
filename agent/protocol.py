@@ -49,7 +49,7 @@ def tool_description(fn):
     return json.dumps(desc, ensure_ascii=False, allow_nan=False)
 
 
-def render(body):
+def render(body, *, attachments=None):
     """Translate chat messages to literal strings interleaved with tokenizer control IDs."""
     messages = body["messages"]
     require(isinstance(messages, list) and messages, "Expected messages")
@@ -86,6 +86,25 @@ def render(body):
         role = message["role"]
         require(role in ("user", "assistant", "tool"), "Unexpected message role")
         pieces.extend([124899, role + "\n"])
+        if role == "user" and attachments is not None and isinstance(message.get("content"), list):
+            require(not pending and not message.get("tool_calls"), "Unexpected user turn")
+            # Offsets refer to the trusted template, never to marker strings in user text.
+            # Merge adjacent text before BPE, just as in a text-only request.
+            texts = []
+            for part in message["content"]:
+                if part["type"] == "text":
+                    require(isinstance(part["text"], str), "Expected text")
+                    texts.append(part["text"])
+                else:
+                    if texts:
+                        pieces.append("".join(texts))
+                        texts.clear()
+                    require(len(attachments) < 64, "At most 64 attachments per request")
+                    attachments.append((len(pieces), part))
+            if texts:
+                pieces.append("".join(texts))
+            pieces.extend([124900, "\n"])
+            continue
         text = content(message)
         if role == "tool":
             call_id = message["tool_call_id"]

@@ -24,16 +24,28 @@ private struct Progress: Encodable, Sendable {
 // Frame reading needs the main actor. Give vision its own Metal command
 // context so a movie never owns the language model's decode queue.
 @MainActor
-private final class HTTPMedia {
-    private var encoder: MediaEncoder?
+final class HTTPMedia {
+    private let encoders = MediaResidency<MediaEncoder>()
 
-    func prepare(_ media: MediaRequest, width: Int, tokenizer: OmniTokenizer,
-                 transcribe: Bool) async throws -> MediaEncoder.Input? {
-        if encoder == nil {
-            encoder = try MediaEncoder(store: OllamaModel(name: "lfm3-omni:latest"), context: MetalContext(),
-                                       hiddenSize: width, tokenizer: tokenizer, cacheBytes: 0)
+    func prepare(turn: Turn?, request: MediaRequest? = nil, transcription: Bool = false,
+                 width: Int, tokenizer: OmniTokenizer) async throws -> MediaEncoder.Input? {
+        let encoder = try encoders.acquire {
+            try MediaEncoder(store: OllamaModel(name: "lfm3-omni:latest"), context: MetalContext(),
+                             hiddenSize: width, tokenizer: tokenizer, cacheBytes: mediaCacheBudget())
         }
-        return try await encoder!.prepare(media, uploaded: true, transcription: transcribe)
+        encoder.cache.beginBatch()
+        var input: MediaEncoder.Input?
+        if let turn {
+            input = try await encoder.prepareChat(turn)
+        } else if let request {
+            input = try await encoder.prepare(request, uploaded: true, transcription: transcription)
+        } else {
+            throw ContinuousBatch.Failure.invalidRequest
+        }
+        if encoder.cache.budget > 0, turn?.cacheSession != nil || request?.cacheSession != nil {
+            input?.visualStats = encoder.cache.stats
+        }
+        return input
     }
 }
 
@@ -62,23 +74,27 @@ private actor HTTPExecutor {
                                     adaptiveAdmission: true, suppressing: [124899, 125012, 125015, 125032])
     }
 
-    private func enqueue(_ id: Int, _ ids: [Int], _ limit: Int, features: MediaFeatures? = nil) {
+    private func enqueue(_ id: Int, _ ids: [Int], _ limit: Int, features: MediaFeatures? = nil,
+                         visual: VisualCache.Stats? = nil) {
         do {
             try batch.submit(id: id, prompt: ids, limit: limit, media: features)
             generated[id] = 0
-            lines[id] = ["start \(ids.count) 0"]
+            let stats = visual.map { " \($0.hits) \($0.misses)" } ?? ""
+            lines[id] = ["start \(ids.count) 0" + stats]
         } catch {
             lines[id] = ["error context"]
         }
     }
 
-    private func prepared(_ job: Tick.Job, input: MediaEncoder.Input?, failed: Bool) {
+    private func prepared(_ job: Tick.Job, input: MediaEncoder.Input?, error: String? = nil) {
         guard preparation?.id == job.id else { return } // cancelled while reading
         preparation = nil
-        if failed {
-            lines[job.id] = ["error media"]
+        if let error {
+            lines[job.id] = ["error " + error]
         } else if let input {
-            enqueue(job.id, input.ids, job.media?.limit ?? 64, features: input.media)
+            let limit = job.turn.map { min($0.limit, LFM3Session.supportedContext - input.ids.count) }
+                ?? job.media?.limit ?? 64
+            enqueue(job.id, input.ids, limit, features: input.media, visual: input.visualStats)
         } else {
             // Only transcription of exactly silent PCM reaches this branch.
             lines[job.id] = ["start 0 0", "bytes " + Data("NO SPEECH".utf8).base64EncodedString(), "done stop 0"]
@@ -97,25 +113,28 @@ private actor HTTPExecutor {
             lines[id] = nil
         }
         for job in tick.submit {
-            if let turn = job.turn {
+            if let turn = job.turn, turn.attachments == nil {
                 let ids = turn.encode(tokenizer).0
                 enqueue(job.id, ids, min(turn.limit, LFM3Session.supportedContext - ids.count))
-            } else if job.media != nil {
+            } else if job.media != nil || job.turn?.attachments != nil {
                 pending.append(job)
             } else {
                 lines[job.id] = ["error media"]
             }
         }
-        if preparation == nil, let job = pending.first, let request = job.media {
+        if preparation == nil, let job = pending.first {
             pending.removeFirst()
             let task = Task { @MainActor [media, width, tokenizer] in
                 do {
                     try Task.checkCancellation()
-                    let result = try await media.prepare(request, width: width, tokenizer: tokenizer,
-                                                         transcribe: job.transcribe == true)
-                    await self.prepared(job, input: result, failed: false)
+                    let result = try await media.prepare(turn: job.turn, request: job.media,
+                                                         transcription: job.transcribe == true,
+                                                         width: width, tokenizer: tokenizer)
+                    await self.prepared(job, input: result)
+                } catch MediaEncoder.HistoryError.context, NativeVideo.Failure.insufficientContext {
+                    await self.prepared(job, input: nil, error: "context")
                 } catch {
-                    await self.prepared(job, input: nil, failed: true)
+                    await self.prepared(job, input: nil, error: "media")
                 }
             }
             preparation = (job.id, task)

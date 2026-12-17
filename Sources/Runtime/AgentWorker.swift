@@ -20,12 +20,20 @@ struct Turn: Decodable, Sendable {
             }
         }
     }
+    struct Attachment: Decodable, Sendable {
+        let at: Int // boundary between trusted template pieces
+        let image: String?
+        let wave: String?
+        let video: String?
+        let soundtrack: Bool?
+    }
+    let attachments: [Attachment]?
+    let cacheSession: String?
     let pieces: [Piece]
     let limit: Int
 
-    func encode(_ tokenizer: OmniTokenizer) -> ([Int], Int?) {
-        let tailCheckpoints = mib > 0 && !flags.contains("--no-tail-checkpoint")
-    let chunk = LFM3Session.prefillBatchSize
+    func encode(_ tokenizer: OmniTokenizer, beforePiece: ((Int, Int) -> Void)? = nil) -> ([Int], Int?) {
+        let chunk = LFM3Session.prefillBatchSize
         var ids = [124894]
         // Only template controls can delimit the system/tool block. Capture
         // its last complete chunk without changing the prefill partition.
@@ -34,7 +42,8 @@ struct Turn: Decodable, Sendable {
             return false
         }()
         var sharedEnd: Int?
-        for piece in pieces {
+        for (index, piece) in pieces.enumerated() {
+            beforePiece?(index, ids.count)
             switch piece {
             case .control(let id):
                 ids.append(id)
@@ -86,16 +95,27 @@ func runAgentWorker() async throws {
         return true
     }
     try send("ready")
-    func runTurn(_ line: String) throws {
-        let turn = try JSONDecoder().decode(Turn.self, from: Data(line.utf8))
-        var (ids, sharedEnd) = turn.encode(tokenizer)
+    let acceptsMedia = flags.contains("--chat-media")
+    let media = acceptsMedia || flags.contains("--chat-images") ? await HTTPMedia() : nil
+    func runTurn(_ turn: Turn, input: MediaEncoder.Input?) throws {
+        var (ids, sharedEnd) = input.map { ($0.ids, nil as Int?) } ?? turn.encode(tokenizer)
+        let features = input?.media
         guard ids.count < capacity, turn.limit > 0 else {
             try send("error context")
             return
         }
         let limit = min(turn.limit, capacity - ids.count)
-        let session = cache.begin(ids, limit: limit)
-        let checkpointTail = tailCheckpoints && session.length == 0 && ids.count >= 4096
+        // Placeholder IDs do not identify image pixels. Keep the text session
+        // intact and use private, request-sized KV for any media history.
+        let session: LFM3Session
+        if input != nil {
+            session = try LFM3Session(engine: model, maxContext: ids.count + limit - 1, fullAttentionCache: .int8)
+        } else {
+            session = cache.begin(ids, limit: limit)
+        }
+        // Save only a fresh long prefill. Appending turns already have an
+        // exact live prefix. Never change the partition or cache the final token.
+        let checkpointTail = input == nil && tailCheckpoints && session.length == 0 && ids.count >= 4096
         try send("start \(ids.count) \(session.length)")
         var generated = 0
         var reason = "length"
@@ -113,10 +133,14 @@ func runAgentWorker() async throws {
         while generated < limit {
             if cancelled() { reason = "cancelled"; break }
             let end = min(session.length + chunk, ids.count)
-            let result = try model.forward(tokenIDs: Array(ids[session.length..<end]), session: session,
-                                           argmaxOnly: true, suppressing: suppressed)
+            let rows = session.length..<end
+            let slice = features?.slice(rows, width: model.config.hiddenSize)
+            let result = try model.forward(tokenIDs: Array(ids[rows]), session: session,
+                                           argmaxOnly: true, media: slice, suppressing: suppressed)
             if end < ids.count {
-                if end == sharedEnd || (checkpointTail && ids.count - end <= chunk) { cache.checkpoint(ids) }
+                if end == sharedEnd || (checkpointTail && ids.count - end <= chunk) {
+                    cache.checkpoint(ids)
+                }
                 continue
             }
             let id = Int(result[0])
@@ -136,10 +160,27 @@ func runAgentWorker() async throws {
             }
         }
         if stats { try send("peak " + peakFootprintMB()) }
-        cache.finish(ids, cancelled: reason == "cancelled")
+        if input == nil { cache.finish(ids, cancelled: reason == "cancelled") }
         try send("done \(reason) \(generated)")
     }
     while let line = readLine() {
-        if !line.isEmpty { try autoreleasepool { try runTurn(line) } }
+        if line.isEmpty { continue }
+        let turn = try JSONDecoder().decode(Turn.self, from: Data(line.utf8))
+        var input: MediaEncoder.Input?
+        if let parts = turn.attachments {
+            guard let media, !parts.isEmpty, acceptsMedia || parts.allSatisfy({ $0.image != nil && $0.wave == nil && $0.video == nil })
+            else { try send("error media"); continue }
+            do {
+                input = try await media.prepare(turn: turn, width: model.config.hiddenSize, tokenizer: tokenizer)
+                guard input != nil else { throw ContinuousBatch.Failure.invalidRequest }
+            } catch MediaEncoder.HistoryError.context, NativeVideo.Failure.insufficientContext {
+                try send("error context")
+                continue
+            } catch {
+                try send("error media")
+                continue
+            }
+        }
+        try autoreleasepool { try runTurn(turn, input: input) }
     }
 }

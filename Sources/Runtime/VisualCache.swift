@@ -75,3 +75,29 @@ final class VisualCache {
         return entry.features
     }
 }
+
+/// Only the warm reference is disposable. Each in-flight caller holds a
+/// strong local reference until it finishes encoding, even across an await.
+@MainActor
+final class MediaResidency<Resource: AnyObject> {
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+    private(set) var current: Resource?
+
+    init() {
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.reclaim() }
+        }
+        pressure.activate()
+    }
+
+    deinit { pressure.cancel() }
+
+    func reclaim() { current = nil }
+
+    func acquire(_ create: () throws -> Resource) rethrows -> Resource {
+        if let current { return current }
+        let resource = try create()
+        current = resource
+        return resource
+    }
+}

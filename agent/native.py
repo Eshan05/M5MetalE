@@ -19,7 +19,7 @@ LIMITS = {MEDIA: 32 << 20, TRANSCRIBE: 12 << 20, SPEECH: 16384,
           DOCUMENTS: 8 << 20, DIGITS: 12 << 20}
 
 
-def upload(directory, kind, encoded):
+def decode_upload(kind, encoded):
     require(isinstance(encoded, str) and encoded.isascii(), "Expected base64 media")
     data = base64.b64decode(encoded, validate=True)
     if kind == "image":
@@ -31,9 +31,58 @@ def upload(directory, kind, encoded):
     else:
         require(data[4:8] == b"ftyp", "Expected an MP4 or MOV")
         ext = "mp4"
-    path = directory / (kind + "." + ext)
+    return data, ext
+
+
+def upload(directory, kind, encoded, *, name=None):
+    data, ext = decode_upload(kind, encoded)
+    path = directory / ((name or kind) + "." + ext)
     path.write_bytes(data)
     return str(path)
+
+
+def cache_session(body):
+    if "cache_session" not in body:
+        return None
+    value = body["cache_session"]
+    require(isinstance(value, str) and value.strip() and 1 <= len(value.encode()) <= 128,
+            "Expected a nonempty cache_session of up to 128 UTF-8 bytes")
+    return value
+
+
+def chat_attachments(parts, directory):
+    # Only generated movie paths reach AVFoundation. The still and WAV decoders
+    # consume bytes directly. Never forward a caller-supplied path or control ID.
+    result = []
+    for index, (at, part) in enumerate(parts):
+        kind = part["type"]
+        require(kind in ("image_url", "input_audio", "video_url") and set(part) == {"type", kind},
+                "Expected text, image_url, input_audio or video_url")
+        value = part[kind]
+        require(isinstance(value, dict), "Expected media object")
+        if kind == "input_audio":
+            require(set(value) == {"format", "data"} and value["format"] == "wav", "Expected WAV input_audio")
+            decode_upload("wave", value["data"])
+            item = dict(wave=value["data"])
+        else:
+            url = value["url"]
+            require(isinstance(url, str), "Expected inline media")
+            prefix, _, encoded = url.partition(",")
+            if kind == "image_url":
+                require(value.keys() <= {"url", "detail"} and value.get("detail", "auto") == "auto"
+                        and prefix in ("data:image/png;base64", "data:image/jpeg;base64"),
+                        "Expected inline PNG or JPEG with automatic detail")
+                _, ext = decode_upload("image", encoded)
+                require((ext == "png") == ("png" in prefix), "Image type mismatch")
+                item = dict(image=encoded)
+            else:
+                require(value.keys() <= {"url", "soundtrack"} and type(value.get("soundtrack", True)) is bool
+                        and prefix in ("data:video/mp4;base64", "data:video/quicktime;base64"),
+                        "Expected inline MP4 or MOV and optional boolean soundtrack")
+                path = upload(directory, "video", encoded, name=f"movie-{index}")
+                item = dict(video=path, soundtrack=value.get("soundtrack", True))
+        result.append(dict(at=at, **item))
+    return result
 
 
 def media_request(body, directory, transcribe):
@@ -42,13 +91,15 @@ def media_request(body, directory, transcribe):
         prompt, limit = "Transcribe the audio. Output only the transcript.", 128
     else:
         require(body.keys() <= {"model", "prompt", "max_tokens", "wave", "image", "video",
-                                "frames", "soundtrack", "stream", "stream_options"}, "Unknown media option")
+                                "frames", "soundtrack", "stream", "stream_options", "cache_session"}, "Unknown media option")
         prompt, limit = body["prompt"], body.get("max_tokens", 64)
         require(isinstance(prompt, str) and prompt.strip() and len(prompt.encode()) <= 32768, "Invalid prompt")
         require(type(limit) is int and 1 <= limit <= 1024, "Expected 1–1024 tokens")
     keys = body.keys() & {"image", "wave", "video"}
     require(keys and not {"image", "video"} <= keys, "Expected one visual input or WAV")
     media = dict(prompt=prompt, limit=limit)
+    if session := cache_session(body):
+        media["cacheSession"] = session
     if "frames" in body:
         require("video" in keys and type(body["frames"]) is int and 2 <= body["frames"] <= 4,
                 "Expected 2–4 sampled video frames")

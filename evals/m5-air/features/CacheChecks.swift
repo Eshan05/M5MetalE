@@ -5,6 +5,26 @@ import Foundation
 @main struct CacheChecks {
     enum Failure: Error { case encode }
     @MainActor static func main() {
+        // Exercise the same pressure handler without stressing the host.
+        let holder = MediaResidency<VisualCache>()
+        weak var previous: VisualCache?
+        do {
+            let active = holder.acquire { VisualCache(budget: 1024) }
+            previous = active
+            precondition(holder.acquire { fatalError("Unnecessary reload") } === active)
+            let source = VisualCache.Source.image(SHA256.hash(data: Data()))
+            let rows = active.resolve(Data([1]), source) { ([42], 1) }
+            holder.reclaim()
+            precondition(holder.current == nil)
+            precondition(active.resolve(Data([1]), source) { fatalError("Interrupted request") }.values == rows.values)
+        }
+        precondition(previous == nil)
+        weak var idle: VisualCache?
+        idle = holder.acquire { VisualCache(budget: 1024) }
+        precondition(idle?.stats.entries == 0)
+        holder.reclaim()
+        precondition(idle == nil)
+
         let cache = VisualCache(budget: 1024)
         let session = Data("test".utf8)
         let a = [UInt8](repeating: 3, count: 24)
