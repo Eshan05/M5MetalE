@@ -16,6 +16,70 @@ Use one split per run and report each separately.
 
 Once you inspect a holdout, treat it as seen. Move any case used for tuning to development. Keep a known failure as a regression and preserve its original expected answer. A rerun cannot restore holdout status. If you inspect a set outside this workflow, record it as development before another evaluation.
 
+## EmbeddingGemma 2 on M5
+
+With a local Ollama serving `embeddinggemma-2:440m` and a release build,
+run `python3 -B evals/embedding_gemma.py --ollama-port 11434`. Use
+`--cli /path/to/metal` to test an unpacked bundle. The check starts and stops
+an isolated MetalEngine server. It leaves the supplied Ollama instance running.
+
+Before comparing with Ollama, the check verifies that the CLI and HTTP retrieval
+modes produce exactly the same vectors and token counts as manually formatted
+inputs. It also checks per-document titles, ordered batches and rejection of a
+query that exceeds the context limit after formatting.
+
+The 33 development cases require matching token counts, 768-dimensional
+unit vectors and cosine similarity of at least 0.995 against Ollama. They
+include code, multilingual text, the 8,192-token boundary, PNG and JPEG images,
+and joint image and text inputs. The harness also checks request isolation,
+batch order, authentication and input rejection. Timings are single observations.
+Use a separate labeled corpus for retrieval quality.
+
+### Compare embedding servers
+
+Run `python3 -B evals/embedding_bench.py /path/to/new-results` with the local
+checkpoint, an Ollama executable on PATH and a release build. Add
+`--cli /path/to/metal` to measure an unpacked bundle. The harness starts
+its own loopback servers in alternating order, one at a time. The first
+request starts after server readiness and includes worker loading. Filesystem
+and shader caches may be warm. Three short requests warm the text path.
+The first image is separate from subsequent image requests.
+
+Client latency includes HTTP and JSON response decoding. Four-client latency
+spans the earliest start through the last response. The batch sends eight
+queries in one request. The worker peak is the macOS lifetime physical
+footprint through the indicated stage, excluding the HTTP parent.
+Each workload uses the same inputs in each pair. The summary takes medians
+within each fresh process, then reports engine medians and paired ratios.
+Ratios above one favor MetalEngine. Intervals resample ten process pairs.
+By default the 8,192-token stress case runs in the last two pairs and is
+descriptive. Use `--repeat-limit` to include it in all ten pairs.
+This local development comparison is separate from the release matrix.
+
+### Queries during embedding jobs
+
+Run the packaged builds against each other with the same local checkpoint.
+
+```sh
+python3 -B evals/embedding_contention.py /path/to/new-results \
+  --control /path/to/prior/metal --cli /path/to/candidate/metal
+```
+
+Each of ten pairs starts fresh servers in alternating order. After warming the
+model, the client measures an invoice, eight documents and an 8,192-token text
+individually. It repeats each job and submits one or three short queries
+15–76% of the way through the expected runtime. The test checks that the
+requests overlap and that every vector and token count matches the standalone
+response and the other build. Different short texts have matching lengths
+to exercise dispatch-plan reuse.
+
+Read `summary.json` for median and p95 client latency under load, median
+indexing times with and without queries, cumulative worker peaks in decimal MB
+and paired speedups. The 5% budget applies to the median paired change in
+uncontended indexing time for each workload. Review the intervals separately.
+The p95 is descriptive for 20 requests per case, including correlated bursts.
+Preserve `setup.json` and `rows.jsonl` with the summary.
+
 ## Long conversations on M5
 
 Run the local worker against 108 development turns. Each conversation starts in a separate process. Each later turn includes the model’s own replies, including mistakes. The worker uses the prepared decoder, NVFP4 output head and INT8 global KV. No server, external dataset or judge model is required.

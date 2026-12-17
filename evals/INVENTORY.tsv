@@ -36,3 +36,6 @@ external-subset	RULER	evals/benchmarks/public_cases.py	9 prompts from Lighteval 
 external-subset	OCRBench	evals/benchmarks/public_cases.py	12 test images	normalized answer containment
 external-subset	OmniBench	evals/benchmarks/public_cases.py	11 audio and image questions, 1 additional selection excluded above 20 s	one multiple-choice answer
 multimodal-quality	Codex native media and conversation history	evals/codex_session.py; evals/test_responses.py	offline tests and optional local Codex app-server	WAV transcription, shell result, invoice, follow-up and consecutive voice turns across forced compaction
+embeddings	EmbeddingGemma 2 vector parity and isolation	evals/embedding_gemma.py	development	CLI and HTTP retrieval modes, token counts, unit vectors, cosine against Ollama, concurrent requests, ordered batches and rejection
+embeddings	EmbeddingGemma 2 HTTP performance	evals/embedding_bench.py	development	paired latency, throughput and physical footprint against Ollama
+embeddings	Foreground queries during indexing	evals/embedding_contention.py	development	paired packaged builds, latency under load, indexing budget, exact output checks
