@@ -1478,7 +1478,7 @@ public final class LFM3GPUModel {
     private var prefillPipelines: [PrefillPipeline: MTLComputePipelineState] = [:]
 
     /// Fused NVFP4 projection with cooperative FP32 accumulation.
-    private static let mppPrefillSource = """
+    static let mppPrefillSource = """
     #include <metal_stdlib>
     #include <metal_tensor>
     #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>

@@ -11,6 +11,10 @@ kernel void vision_pad_half(device const float *input [[buffer(0)]],
     output[i] = i < count ? half(input[i]) : half(0);
 }
 
+#ifndef VISION_QK_SCALE
+#define VISION_QK_SCALE 0.125f
+#endif
+
 // Full bidirectional attention. The score and probability tiles live in
 // threadgroup memory. Each query retains only its running softmax and value sum.
 kernel void vision_online_attention(device half *queries [[buffer(0)]],
@@ -70,14 +74,14 @@ kernel void vision_online_attention(device half *queries [[buffer(0)]],
             if (base + B <= tokens) {
                 for (auto it = scores.begin(); it != scores.end(); ++it) {
                     const uint r = uint(scores.get_multidimensional_index(it)[1]) >> 3;
-                    *it *= 0.125f;
+                    *it *= VISION_QK_SCALE;
                     next[r] = max(next[r], *it);
                 }
             } else {
                 for (auto it = scores.begin(); it != scores.end(); ++it) {
                     const auto i = scores.get_multidimensional_index(it);
                     const uint r = uint(i[1]) >> 3;
-                    *it = base + uint(i[0]) < tokens ? *it * 0.125f : -INFINITY;
+                    *it = base + uint(i[0]) < tokens ? *it * VISION_QK_SCALE : -INFINITY;
                     next[r] = max(next[r], *it);
                 }
             }
@@ -130,7 +134,7 @@ kernel void vision_online_attention(device half *queries [[buffer(0)]],
         qk.run(q, k, scores);
         for (auto it = scores.begin(); it != scores.end(); ++it) {
             const auto i = scores.get_multidimensional_index(it);
-            scoreRows[i[0]][i[1]] = base + uint(i[0]) < tokens ? *it * 0.125f : -INFINITY;
+            scoreRows[i[0]][i[1]] = base + uint(i[0]) < tokens ? *it * VISION_QK_SCALE : -INFINITY;
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
