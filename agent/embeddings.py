@@ -8,13 +8,14 @@ import select
 import struct
 import threading
 
-from protocol import require
+from protocol import compact, require
 
 MODEL = "embeddinggemma-2:440m"
 ROUTE = "/v1/embeddings"
 MAX_BODY = 12 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_TEXT = 131072
+_VECTOR_JSON = object()  # Internal only, never accepted from worker JSON.
 QUERY_PREFIXES = {
     "query": "task: search result | query: ",
     "code-query": "task: code retrieval | query: ",
@@ -63,7 +64,13 @@ def infer(worker, request):
             raise ValueError(line[6:])
         if not line.startswith("done "):
             raise RuntimeError("Invalid embedding response")
-        return json.loads(line[5:])
+        reply = json.loads(line[5:])
+        # A single worker reply contains exactly one array. Keep its decimal
+        # representation for HTTP after the same vector checks as the CLI.
+        if (isinstance(reply, dict) and isinstance(reply.get("embedding"), list)
+                and line.count("[") == line.count("]") == 1):
+            reply[_VECTOR_JSON] = line[line.index("["):line.index("]") + 1]
+        return reply
 
 
 def text_batch(worker, texts):
@@ -125,7 +132,7 @@ def responses(worker, requests, queue):
     return [infer(worker, request) for request in requests]
 
 
-def embed(worker, body, queue=None):
+def embed(worker, body, queue=None, *, as_json=False):
     require(isinstance(body, dict) and body.get("model") == MODEL, f"Expected model {MODEL}")
     require(not body.keys() - {"input", "model", "mode", "encoding_format", "dimensions", "user"},
             "Unsupported embedding parameter")
@@ -140,15 +147,28 @@ def embed(worker, body, queue=None):
     require(1 <= len(values) <= 32, "Expected 1–32 inputs")
     requests = [item(value, mode) for value in values]
     rows, total = [], 0
+    vector_json = None
     for index, reply in enumerate(responses(worker, requests, queue)):
         vector = reply["embedding"]
-        if len(vector) != 768 or not all(map(math.isfinite, vector)):
+        if not isinstance(vector, list) or len(vector) != 768 or not all(map(math.isfinite, vector)):
             raise RuntimeError("Invalid embedding vector")
         if fmt == "base64":
             vector = base64.b64encode(struct.pack("<768f", *vector)).decode("ascii")
+        elif as_json and len(requests) == 1:
+            vector_json = reply.get(_VECTOR_JSON)
         rows.append(dict(object="embedding", index=index, embedding=vector))
+        if type(reply["tokens"]) is not int or reply["tokens"] <= 0:
+            raise RuntimeError("Invalid embedding token count")
         total += reply["tokens"]
-    return dict(object="list", data=rows, model=MODEL, usage=dict(prompt_tokens=total, total_tokens=total))
+    result = dict(object="list", data=rows, model=MODEL, usage=dict(prompt_tokens=total, total_tokens=total))
+    if not as_json:
+        return result
+    if vector_json is None:
+        return compact(result).encode()
+    # The envelope contains only server constants and integer counts.
+    rows[0]["embedding"] = None
+    prefix, suffix = compact(result).split("null")
+    return (prefix + vector_json + suffix).encode()
 
 
 def cli_input(text, image, mode="raw", title=None):

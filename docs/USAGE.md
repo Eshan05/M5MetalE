@@ -89,6 +89,11 @@ For repeated queries, start one authenticated loopback server. Use
 `--embeddings-only` to avoid loading the chat model or `--embeddings` to run
 both endpoints. The default chat server leaves embeddings disabled.
 
+For repeated single searches, reuse one HTTP/1.1 client. A successful
+`POST /v1/embeddings` can keep its loopback connection open for the next
+request. Send the bearer key every time. Each request computes a fresh
+vector. Clients that send `Connection: close` still work.
+
 ```sh
 export METALENGINE_KEY="$(openssl rand -hex 32)"
 ./metal serve --embeddings-only --port 8080 &

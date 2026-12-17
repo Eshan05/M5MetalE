@@ -3,6 +3,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import threading
 from contextlib import contextmanager
+import http.client
 import json
 from pathlib import Path
 import struct
@@ -116,6 +117,67 @@ class Embeddings(unittest.TestCase):
             self.assertRaises(RuntimeError, embeddings.embed, worker, body)
         worker.line = "error Invalid or oversized image"
         self.assertRaisesRegex(ValueError, "Invalid or oversized image", embeddings.embed, worker, body)
+
+    def test_serialized_vectors(self):
+        @contextmanager
+        def turn(request):
+            yield iter(["done " + line])
+
+        worker = FakeWorker()
+        worker.turn = turn
+        body = dict(model=embeddings.MODEL, input="hi")
+        vector = "[1.234567e-5,-2.0e+0," + "0," * 765 + "0]"
+        for line in ('{"tokens":3,"embedding":' + vector + '}',
+                     '{"embedding":' + vector + ',"tokens":3}'):
+            raw = embeddings.embed(worker, body, as_json=True)
+            self.assertIn(vector.encode(), raw)
+            self.assertEqual(json.loads(raw), embeddings.embed(worker, body))
+            b64 = dict(body, encoding_format="base64")
+            self.assertEqual(json.loads(embeddings.embed(worker, b64, as_json=True)), embeddings.embed(worker, b64))
+        line = "[" + line + "," + line + "]"
+        batch = dict(body, input=["one", "two"])
+        self.assertEqual(json.loads(embeddings.embed(worker, batch, as_json=True)), embeddings.embed(worker, batch))
+        line = json.dumps(dict(embedding=[0.] * 768, tokens=2, vector_json="[123]", extra=[1]))
+        self.assertEqual(json.loads(embeddings.embed(worker, body, as_json=True)), embeddings.embed(worker, body))
+        for line in (json.dumps(dict(embedding=[float("nan")] * 768, tokens=3)),
+                     json.dumps(dict(embedding=[0.] * 767, tokens=3)),
+                     json.dumps(dict(embedding=[0.] * 768, tokens=None))):
+            with self.assertRaises(RuntimeError):
+                embeddings.embed(worker, body, as_json=True)
+
+    def test_embedding_connection_reauthenticates_and_closes_on_error(self):
+        worker, fake = serve.EmbeddingWorker(), FakeWorker()
+        with serve.Server(embeddings=worker, embeddings_only=True) as server, patch.object(worker, "turn", fake.turn):
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            client = http.client.HTTPConnection(*server.server_address, timeout=3)
+            auth = {"Authorization": "Bearer " + server.key}
+
+            def post(text, headers, status):
+                data = json.dumps(dict(model=embeddings.MODEL, input=text))
+                client.request("POST", embeddings.ROUTE, data, headers)
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, status)
+                    return json.load(response)
+
+            try:
+                self.assertEqual(post("one", auth, 200)["usage"]["total_tokens"], 1)
+                first = client.sock
+                self.assertIsNotNone(first)
+                self.assertEqual(post("two", dict(auth, Connection="keep-alive"), 200)["usage"]["total_tokens"], 2)
+                self.assertIs(client.sock, first)
+                post("unauthorized", {}, 401)
+                self.assertIsNone(client.sock)
+                post("three", dict(auth, Connection="close"), 200)
+                self.assertIsNone(client.sock)
+                post("four", auth, 200)
+                post("", auth, 400)
+                self.assertIsNone(client.sock)
+                self.assertEqual(fake.seen, [dict(text=x) for x in ("one", "two", "three", "four")])
+            finally:
+                client.close()
+                server.shutdown()
+                thread.join()
 
     def test_active_and_idle_encoder(self):
         worker = serve.EmbeddingWorker()

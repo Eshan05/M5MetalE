@@ -273,10 +273,14 @@ class Chat(BaseHTTPRequestHandler):
             value, "Bearer " + self.server.key)
 
     def reply(self, code, data):
-        raw = compact(data).encode()
+        self.reply_json(code, compact(data).encode())
+
+    def reply_json(self, code, raw, *, reuse=False):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        if reuse:
+            self.send_header("Connection", "keep-alive")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -299,7 +303,21 @@ class Chat(BaseHTTPRequestHandler):
     def sse(self, data):
         self.wfile.write(("data: " + compact(data) + "\n\n").encode())
 
+    def reuse_embedding_connection(self, length):
+        # HTTP/1.0 defaults to close on every request. Only opt in after a
+        # successful, fully consumed HTTP/1.1 embedding POST. The next
+        # request goes through the normal authentication and upload limits.
+        connections = self.headers.get_all("Connection", [])
+        if (self.request_version != "HTTP/1.1" or self.server.closing.is_set()
+                or self.headers["Content-Length"] != str(length)
+                or (connections and [v.lower() for v in connections] != ["keep-alive"])):
+            return False
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return True
+
     def do_POST(self):
+        if self.server.closing.is_set():
+            return self.fail(503, "Server closing")
         self.streaming = False
         if not self.authorized():
             return self.fail(401, "Session key required")
@@ -324,14 +342,18 @@ class Chat(BaseHTTPRequestHandler):
                 maximum = embeddings.MAX_BODY
             require(0 < length <= maximum
                     and len(self.headers.get_all("Content-Length", [])) == 1
-                    and not self.headers.get("Transfer-Encoding"), "Expected bounded JSON body")
+                    and not self.headers.get_all("Transfer-Encoding"), "Expected bounded JSON body")
             if embedding or extension or length > 2**20:
                 upload_slot = self.server.uploads.acquire(blocking=False)
                 if not upload_slot:
                     return self.fail(429, "Media slots busy")
-            body = json.loads(self.rfile.read(length))
+            payload = self.rfile.read(length)
+            require(len(payload) == length, "Incomplete JSON body")
+            body = json.loads(payload)
+            del payload
             if embedding:
-                return self.reply(200, embeddings.embed(self.server.embeddings, body, self.server.embedding_queue))
+                raw = embeddings.embed(self.server.embeddings, body, self.server.embedding_queue, as_json=True)
+                return self.reply_json(200, raw, reuse=self.reuse_embedding_connection(length))
             if codex:
                 body, mapping = responses.translate(body, MODEL)
                 self.response_stream = responses.Stream(self.sse, mapping)
