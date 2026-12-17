@@ -52,7 +52,7 @@ def cases():
     yield "limit", " word" * 8190
     # Exercise both sides of the projection, attention and expansion thresholds,
     # and misaligned slabs beyond both edges of the sliding window.
-    for length in (16, 17, 127, 128, 191, 192, 257, 515, 1023, 1024, 1025, 1057):
+    for length in (15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 191, 192, 257, 515, 1023, 1024, 1025, 1057):
         pattern = (" red", " green", " blue", " orange", " yellow", " purple")
         yield f"boundary-{length}", "".join(pattern[i % len(pattern)] for i in range(length-2))
     # Repeated IDs at different positions can share only the initial projection.
@@ -140,6 +140,20 @@ def check(base, token, ollama):
     # Every text must give exactly the same floats as its standalone call.
     text = [(v, ref) for v, ref in results if isinstance(v, str) and len(v) < 1200]
     boundary = {name: pair for (name, _), pair in zip(cases(), results, strict=True)}
+    # The short single-query path and general batched encoder must agree
+    # across partial tiles, the workspace cutoff and four-plan eviction.
+    for n in (16, 17, 32, 33, 64, 65, 15, 16, 31, 63, 64, 16):
+        compare(boundary[f"boundary-{n}"])
+    # Change the content while reusing the same short-query plan. The
+    # independent grouped path uses the original staged projection.
+    for n in (3, 15, 16, 17, 31, 32, 33, 63, 64):
+        values = [word * (n-2) for word in (" red", " purple")]
+        grouped = request(route, dict(model=MODEL, input=values), token)
+        assert grouped["usage"]["prompt_tokens"] == 2*n
+        a, b = [entry["embedding"] for entry in grouped["data"]]
+        assert a != b
+        for value, expected in ((values[0], a), (values[1], b), (values[0], a)):
+            compare((value, expected))
     # Exact capacity, one over, standalone boundary, duplicates and out-of-order groups.
     packed = [boundary[f"boundary-{n}"] for n in (127, 127, 17, 17, 16, 16)]
     for group in (text, text[::-1], (text[:10]*4)[:32], packed,

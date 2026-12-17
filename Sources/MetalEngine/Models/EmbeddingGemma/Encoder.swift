@@ -57,6 +57,36 @@ public final class EmbeddingGemma {
                     weight(name+".global_scale", 1, "F32", file: file)]
     }
 
+    // Older Metal compilers may lack cooperative input tensors. Keep the
+    // staged shader if compilation or the device layout check fails.
+    private func directQuery(rows: Int, source: String, options: MTLCompileOptions) throws {
+        let block = rows == 16 ? 128 : 64
+        let defines = "#define EG_DIRECT 1\n#define QUERY_ROWS \(rows)\n#define BLOCK_K \(block)\n#define TILE_COLUMNS 16\n"
+        let library = try ctx.device.makeLibrary(source: defines + LFM3GPUModel.mppPrefillSource + "\n" + source, options: options)
+        func make(_ name: String) throws -> MTLComputePipelineState {
+            guard let fn = library.makeFunction(name: name) else { throw MetalEngineError.functionNotFound(name) }
+            return try ctx.device.makeComputePipelineState(function: fn)
+        }
+        let check = try make("eg_check_layout")
+        guard check.threadExecutionWidth == 32,
+              let flags = ctx.buffer([UInt32](repeating: 0, count: 32)),
+              let command = ctx.queue.makeCommandBuffer(), let enc = command.makeComputeCommandEncoder()
+            else { throw Failure.unsupportedDevice }
+        enc.setComputePipelineState(check)
+        enc.setBuffer(flags, offset: 0, index: 0)
+        enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+        enc.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        let results = UnsafeBufferPointer(start: flags.contents().assumingMemoryBound(to: UInt32.self), count: 32)
+        guard command.error == nil, results.allSatisfy({ $0 == 1 }) else { throw Failure.unsupportedDevice }
+        let single = try make("eg_project")
+        let parallel = try make("eg_parallel")
+        custom["eg_query\(rows)"] = single
+        custom["eg_parallel\(rows)"] = parallel
+    }
+
     func pipeline(_ name: String) throws -> MTLComputePipelineState {
         if name == "eg_scores" || name == "eg_values" || name == "eg_probabilities" {
             return try ctx.pipeline(name, in: "embedding_attention", metal4: true)
@@ -65,26 +95,47 @@ public final class EmbeddingGemma {
         if name == "audio_projection" || name == "vision_pad_half" {
             return try ctx.pipeline(name, in: name == "audio_projection" ? "audio_tensorops" : "vision_attention", metal4: true)
         }
-        if name != "proj_nvfp4" && name != "proj_short" && name != "vision_online_attention" {
+        if let p = custom[name] { return p }
+        let queryRows: Int?
+        switch name {
+        case "eg_query16", "eg_parallel16": queryRows = 16
+        case "eg_query32", "eg_parallel32": queryRows = 32
+        case "proj_nvfp4", "proj_short", "vision_online_attention": queryRows = nil
+        default:
             return try ctx.pipeline(name, in: "embedding_gemma", metal4: true)
         }
-        if let p = custom[name] { return p }
         let options = MTLCompileOptions()
         guard #available(macOS 26, *) else { throw Failure.unsupportedDevice }
         options.languageVersion = .version4_0
         options.mathMode = .safe
         let source: String
-        let short = name == "proj_short"
-        if name == "proj_nvfp4" || short {
-            source = "#define QUERY_ROWS \(short ? 16 : 32)\n#define BLOCK_K 32\n#define TILE_COLUMNS 32\n" + LFM3GPUModel.mppPrefillSource
-        } else {
+        let functions: [(String, String)]
+        if name == "vision_online_attention" {
             source = "#define VISION_QK_SCALE 1.0f\n" + (try ctx.shaderSource("vision_attention"))
+            functions = [(name, name)]
+        } else {
+            let rows = queryRows ?? (name == "proj_short" ? 16 : 32)
+            let columns = queryRows == nil ? 32 : 16
+            let common = "#define QUERY_ROWS \(rows)\n#define BLOCK_K 32\n#define TILE_COLUMNS \(columns)\n"
+                + LFM3GPUModel.mppPrefillSource
+            if queryRows != nil {
+                let query = try ctx.shaderSource("embedding_query")
+                if (try? directQuery(rows: rows, source: query, options: options)) != nil,
+                   let pipeline = custom[name] { return pipeline }
+                source = common + "\n" + query
+                functions = [("eg_query\(rows)", "proj_nvfp4"), ("eg_parallel\(rows)", "eg_parallel")]
+            } else {
+                source = common
+                functions = [(name, "proj_nvfp4")]
+            }
         }
         let library = try ctx.device.makeLibrary(source: source, options: options)
-        guard let function = library.makeFunction(name: short ? "proj_nvfp4" : name) else { throw MetalEngineError.functionNotFound(name) }
-        let p = try ctx.device.makeComputePipelineState(function: function)
-        custom[name] = p
-        return p
+        for (key, function) in functions {
+            guard let fn = library.makeFunction(name: function) else { throw MetalEngineError.functionNotFound(function) }
+            custom[key] = try ctx.device.makeComputePipelineState(function: fn)
+        }
+        guard let pipeline = custom[name] else { throw MetalEngineError.functionNotFound(name) }
+        return pipeline
     }
 
     public func embed(_ text: String, image: Data? = nil) throws -> (vector: [Float], tokens: Int) {

@@ -58,11 +58,11 @@ kernel void eg_vision_head(device const float *x, device half *out, device const
 
 // Compact sequences fit inside the local window. Both head types use
 // their own sequence boundaries even when multiple requests share a tile.
-template<uint D>
+template<uint D, typename Output>
 inline void attend(device const float *q, device const float *k, device const float *v,
-                   device float *out, uint2 span, uint r, uint lane) {
+                   device Output *out, uint2 span, uint r, uint lane) {
     constexpr uint W=D/32;
-    uint row=r/4, head=(r%4)/(D/128);
+    uint head=(r%4)/(D/128);
     uint lo=span.x;
     uint hi=span.y;
     float query[W], acc[W]={};
@@ -78,7 +78,7 @@ inline void attend(device const float *q, device const float *k, device const fl
         sum=sum*prev+next;
         top=max(top,s);
     }
-    for(uint j=0;j<W;++j) out[r*D+lane+j*32]=bf(acc[j]/sum);
+    for(uint j=0;j<W;++j) out[r*D+lane+j*32]=Output(bf(acc[j]/sum));
 }
 kernel void eg_attention(device const float *q, device const float *k, device const float *v,
                          device float *out, device const uint2 *bounds, constant uint &n, constant uint &dim,
@@ -161,12 +161,8 @@ inline float2 eg_phase(uint pos, uint f, uint d) {
     float angle = float(pos)*pow(d==512 ? 1e6f : 1e4f,-float(f)/float(d/2));
     return float2(cos(angle),sin(angle));
 }
-kernel void eg_norm_rotate(device float *x, device const uint2 *bounds, device const bfloat *weights,
-                           constant uint &d, constant uint &heads,
-                           constant uint &grouped,
-                           uint r [[threadgroup_position_in_grid]], uint i [[thread_index_in_simdgroup]]) {
-    uint start = r*d, pos=r/heads;
-    if (grouped) pos -= bounds[pos].x;
+inline void rotate_head(device float *x, device const bfloat *weights, uint start, uint pos,
+                        uint d, uint i) {
     float ss=0;
     for (uint j=i; j<d; j+=32) {
         float a = bf(x[start+j]);
@@ -180,6 +176,75 @@ kernel void eg_norm_rotate(device float *x, device const uint2 *bounds, device c
         float2 angle=eg_phase(pos,j,d);
         x[start+j]=bf(u*angle.x-v*angle.y);
         x[start+b]=bf(v*angle.x+u*angle.y);
+    }
+}
+
+kernel void eg_norm_rotate(device float *x, device const uint2 *bounds, device const bfloat *weights,
+                           constant uint &d, constant uint &heads,
+                           constant uint &grouped,
+                           uint r [[threadgroup_position_in_grid]], uint i [[thread_index_in_simdgroup]]) {
+    uint start = r*d, pos=r/heads;
+    if (grouped) pos -= bounds[pos].x;
+    rotate_head(x,weights,start,pos,d,i);
+}
+
+// One SIMD group per head, with Q, K and V assigned disjoint ranges.
+// Local layers have two KV heads, global layers have one.
+kernel void eg_heads(device float *q, device float *k, device float *v,
+                     device const bfloat *qw, device const bfloat *kw,
+                     constant uint &d, constant uint &tokens,
+                     uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    uint heads = 512/d;
+    if (row < 4*tokens) {
+        rotate_head(q,qw,row*d,row/4,d,lane);
+    } else if (row < (4+heads)*tokens) {
+        uint r = row - 4*tokens;
+        rotate_head(k,kw,r*d,r/heads,d,lane);
+    } else {
+        uint start = (row-(4+heads)*tokens)*d;
+        float ss=0;
+        for (uint j=lane; j<d; j+=32) {
+            float a=bf(v[start+j]);
+            ss+=a*a;
+        }
+        float inv=rsqrt(simd_sum(ss)/float(d)+1e-6f);
+        for (uint j=lane; j<d; j+=32) v[start+j]=bf(bf(v[start+j])*inv);
+    }
+}
+
+kernel void eg_query_attention(device const float *q, device const float *k, device const float *v,
+                               device bfloat *out, constant uint &n, constant uint &d,
+                               uint r [[threadgroup_position_in_grid]], uint i [[thread_index_in_simdgroup]]) {
+    if (d==256) attend<256>(q,k,v,out,uint2(0,n),r,i);
+    else attend<512>(q,k,v,out,uint2(0,n),r,i);
+}
+
+// Preserve both RMS reductions and all BF16 boundaries while the 512
+// residual channels are still in registers. Only the PLE branch scales x.
+kernel void eg_norm_add(device float *x, device const float *branch, device const bfloat *w,
+                        device const bfloat *scalar, device bfloat *packed, device const bfloat *nextW,
+                        constant uint &scaled, constant uint &normalize,
+                        uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    float ss = 0, a[16];
+    for (uint j=0; j<16; ++j) {
+        a[j] = bf(branch[row*512+j*32+lane]);
+        ss += a[j]*a[j];
+    }
+    float inv = rsqrt(simd_sum(ss)/512.0f+1e-6f);
+    for (uint j=0; j<16; ++j) {
+        uint i = row*512+j*32+lane;
+        float h = bf(x[i]+bf(a[j]*inv*float(w[j*32+lane])));
+        a[j] = scaled ? bf(h*float(scalar[0])) : h;
+        x[i] = a[j];
+    }
+    if (normalize) {
+        float sum = 0;
+        for (uint j=0; j<16; ++j) sum += a[j]*a[j];
+        inv = rsqrt(simd_sum(sum)/512.0f+1e-6f);
+    }
+    for (uint j=0; j<16; ++j) {
+        uint h = j*32+lane;
+        packed[row*512+h] = bfloat(normalize ? a[j]*inv*float(nextW[h]) : a[j]);
     }
 }
 

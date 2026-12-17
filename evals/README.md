@@ -28,10 +28,12 @@ modes produce exactly the same vectors and token counts as manually formatted
 inputs. It also checks per-document titles, ordered batches and rejection of a
 query that exceeds the context limit after formatting.
 
-The 33 development cases require matching token counts, 768-dimensional
+The 40 development cases require matching token counts, 768-dimensional
 unit vectors and cosine similarity of at least 0.995 against Ollama. They
 include code, multilingual text, the 8,192-token boundary, PNG and JPEG images,
-and joint image and text inputs. The harness also checks request isolation,
+and joint image and text inputs. Short standalone queries must match grouped
+execution exactly across the 16- and 32-row tiles and the 64-token cutoff,
+including changed content at the same length and repeated lengths after plan eviction. The harness also checks request isolation,
 batch order, authentication and input rejection. Timings are single observations.
 Use a separate labeled corpus for retrieval quality.
 

@@ -13,6 +13,7 @@ final class EncoderPass {
     let grouped: Bool
     let expanded: MTLBuffer?
     private let reusable: Bool
+    private var queryRows: Int { count <= 16 ? 16 : 32 }
     private var pending: MTLCommandBuffer?
     private var encoding = true
     private var command: MTLCommandBuffer
@@ -144,6 +145,8 @@ final class EncoderPass {
             if let expanded {
                 try dispatch("expand_nvfp4", weights+[expanded], [input], input*output/32)
                 try dispatch("audio_projection", [packed,expanded,y], [input,output,tiles], tiles*(output/32))
+            } else if reusable {
+                try dispatch("eg_query\(queryRows)", weights+[packed,y], [input,output,tiles,0,tiles], tiles*(output/16))
             } else {
                 try dispatch(count <= 16 ? "proj_short" : "proj_nvfp4", weights+[packed,y], [input,output,tiles,0,tiles], tiles*(output/32))
             }
@@ -214,6 +217,67 @@ final class EncoderPass {
             try dispatch("eg_attention", [q,k,v,context,bounds], [count,d,grouped ? 1 : 0], count*heads)
         }
         try linear(prefix+"o_proj"+suffix, context, branch, heads*d, width)
+    }
+
+    // One 16-column tile per SIMD group. A single dispatch covers independent
+    // matrices sharing the same input. Keep each projection's own NVFP4 scales.
+    private func parallel(_ prefix: String, queryWidth: Int? = nil) throws {
+        let tiles = (count+queryRows-1)/queryRows
+        let n = queryWidth ?? 2048
+        let matrices: [(String, Int, MTLBuffer)] = queryWidth == nil
+            ? [("gate",n,gate), ("up",n,up)]
+            : [("q",n,q), ("k",512,k), ("v",512,v)]
+        var inputs = [packed]
+        var columns = 0
+        for (name, size, output) in matrices {
+            inputs += try model.projection(prefix+name+"_proj.weight",512,size)
+            inputs.append(output)
+            columns += size
+        }
+        // Metal requires all slots bound. Gate/up never selects a third tile.
+        if queryWidth == nil { inputs += Array(inputs[1...3]) + [v] }
+        try dispatch("eg_parallel\(queryRows)", inputs, [n,tiles,queryWidth == nil ? 0 : 1], tiles*(columns/16))
+    }
+
+    // Fuse the branch normalization and residual with preparation of the
+    // next BF16 input. The PLE gate takes hidden directly without another norm.
+    private func finishQueryBranch(_ name: String, next: String? = nil, scalar: String? = nil) throws {
+        let w = try model.weight(name+".weight",512)
+        let scale = try scalar.map { try model.weight($0,1) } ?? w
+        let nextW = try next.map { try model.weight($0,512) } ?? w
+        try dispatch("eg_norm_add", [hidden,branch,w,scale,packed,nextW],
+                     [scalar == nil ? 0 : 1,next == nil ? 0 : 1], count)
+    }
+
+    // A single compact input has no sequence boundaries or sliding masks.
+    // The packed output of each branch feeds the following projection.
+    private func queryLayers(_ ple: MTLBuffer) throws {
+        try prepare("language_model.layers.0.input_layernorm.weight")
+        for i in 0..<24 {
+            let layer = "language_model.layers.\(i)."
+            let attn = layer+"self_attn."
+            let d = i%6 == 5 ? 512 : 256
+            try parallel(attn, queryWidth: 4*d)
+            let qw = try model.weight(attn+"q_norm.weight",d)
+            let kw = try model.weight(attn+"k_norm.weight",d)
+            try dispatch("eg_heads", [q,k,v,qw,kw], [d,count], count*(4+1024/d))
+            try dispatch("eg_query_attention", [q,k,v,packed], [count,d], count*4)
+            try linear(attn+"o_proj.weight", packed, branch, 4*d, width, alreadyPacked: true)
+            try finishQueryBranch(layer+"post_attention_layernorm", next: layer+"pre_feedforward_layernorm.weight")
+
+            try parallel(layer+"mlp.")
+            try dispatch("eg_gate_pack", [gate,up,packed], [0,0], count*width*4/32)
+            try linear(layer+"mlp.down_proj.weight", packed, branch, width*4, width, alreadyPacked: true)
+            try finishQueryBranch(layer+"post_feedforward_layernorm")
+
+            let prefix = layer+"ple_block."
+            try linear(prefix+"per_layer_input_gate.weight", packed, gate, width, width, alreadyPacked: true)
+            try dispatch("eg_gate_pack", [gate,ple,packed], [24*width,i*width], count*width/32)
+            try linear(prefix+"per_layer_projection.weight", packed, branch, width, width, alreadyPacked: true)
+            let next = i == 23 ? "language_model.norm.weight" : "language_model.layers.\(i+1).input_layernorm.weight"
+            try finishQueryBranch(prefix+"post_per_layer_input_norm", next: next, scalar: layer+"layer_scalar")
+        }
+        try linear("language_model.embedding_projection.weight", packed, branch, width, 768, dense: true, alreadyPacked: true)
     }
 
     // Only the initial token lookup is independent of context. Identical image
@@ -297,6 +361,10 @@ final class EncoderPass {
             try linear(pleWeight, hidden, aux, width, 24*width)
             // RMSNorm after dividing by sqrt(width), per token and per layer.
             try dispatch("eg_ple_norm", [aux,try model.weight(pleNorm,width)], [], count*24)
+        }
+        if reusable, let ple {
+            try queryLayers(ple)
+            return count*768
         }
         for i in 0..<(vision ? 16 : 24) {
             let layer = (vision ? "vision_tower.encoder.layers." : "language_model.layers.") + String(i) + "."
