@@ -292,7 +292,7 @@ public struct MediaFeatures: Sendable {
         spans = [Span(startRow: startRow, rows: rows, values: values)]
     }
 
-    fileprivate func slice(_ rows: Range<Int>, width: Int) -> MediaFeatures? {
+    package func slice(_ rows: Range<Int>, width: Int) -> MediaFeatures? {
         let selected: [Span] = spans.compactMap { span in
             let first = max(rows.lowerBound, span.startRow)
             let last = min(rows.upperBound, span.startRow + span.rows)
@@ -556,7 +556,7 @@ public final class LFM3GPUModel {
                                           argmaxOnly: last < tokenIDs.count || argmaxOnly,
                                           media: media?.slice(first..<last, width: config.hiddenSize),
                                           suppressing: last == tokenIDs.count ? suppressing : [],
-                                          finalLogits: last == tokenIDs.count)
+                                          finalLogits: last == tokenIDs.count, remainingRows: tokenIDs.count - last)
                 gpuSeconds += lastGPUSeconds
                 profiledOps.append(contentsOf: opLog)
                 layerTimes.append(contentsOf: perLayerSeconds)
@@ -590,7 +590,8 @@ public final class LFM3GPUModel {
 
     private func forwardChunk(
         tokenIDs: [Int], dump: ((String, [Float]) -> Void)?, session: LFM3Session?,
-        argmaxOnly: Bool, media: MediaFeatures?, suppressing: [UInt32], finalLogits: Bool = true, hiddenOnly: Bool = false,
+        argmaxOnly: Bool, media: MediaFeatures?, suppressing: [UInt32], finalLogits: Bool = true,
+        remainingRows: Int = 0, hiddenOnly: Bool = false,
         depth: SpeechDepth? = nil, overlapping: (() throws -> Void)? = nil,
         admission: AdmissionProgress? = nil
     ) throws -> [Float] {
@@ -660,6 +661,16 @@ public final class LFM3GPUModel {
             // Hidden occupies slot 0. Layer intermediates stay on the GPU
             // and can be reused by subsequent serial dispatches.
             poolIndex = 1
+            if i == layers.count - 2, endLayer == layers.count, tokenIDs.count >= 96,
+               layer.type == "full_attention", layers[i + 1].type == "conv",
+               let session, session.fullAttentionCache == .int8, h == 2048,
+               config.convLCache == 7, config.headDim == 128, config.numKVHeads == 4,
+               ctx.device.supportsFamily(.apple10), dump == nil, !perLayer, !perOp,
+               !hiddenOnly, depth == nil {
+                try finishPrefill(hidden, session: session, tokens: tokenIDs.count,
+                                  remaining: remainingRows, finalLogits: finalLogits)
+                break
+            }
             if perLayer { try ctx.beginBatch() }
             try apply(layer, index: i, hidden: hidden, tokens: tokenIDs.count, dump: dump, session: session,
                       stateOnly: !finalLogits && i == layers.count - 1 && dump == nil && !perOp && !perLayer)
@@ -780,11 +791,54 @@ public final class LFM3GPUModel {
 
     // MARK: - Layer
 
+    /// Only the last prompt row supplies logits. LFM3 ends in a seven-tap
+    /// convolution, so earlier rows of the preceding full attention layer
+    /// contribute only K/V. Keep a full 32-row TensorOps tile for the tail.
+    /// If later input overwrites the history before logits are requested,
+    /// this chunk needs no convolution at all. Never advance session.position
+    /// here: the caller commits the entire chunk after GPU completion.
+    private func finishPrefill(_ hidden: MTLBuffer, session: LFM3Session, tokens: Int,
+                               remaining: Int, finalLogits: Bool) throws {
+        let index = layers.count - 2
+        let layer = layers[index]
+        guard let k = layer.kProj, let v = layer.vProj, let norm = layer.kNorm,
+              let keys = session.kCache[index], let values = session.vCache[index] else {
+            throw MetalEngineError.commandBufferFailed
+        }
+        let tail = remaining >= config.convLCache ? 0 : 32
+        let prefix = tokens - tail
+        let h = config.hiddenSize, kv = config.numKVHeads
+        let x = try scratch(prefix * h)
+        try rmsRows(x: hidden, w: layer.operatorNorm, out: x, rows: prefix, n: h)
+        let packed = try prefillActivation(x, cols: h, tokens: prefix)
+        let rawK = try projectMPP(k, packed: packed, tokens: prefix)
+        let rawV = try projectMPP(v, packed: packed, tokens: prefix)
+        let rotated = try scratch(prefix * kv * config.headDim)
+        try rotateKeys(rawK, norm: norm, into: rotated, tokens: prefix, start: session.position,
+                       theta: config.fullRopeTheta, pairs: Int(Float(config.headDim) * config.fullPartialRotary) / 2)
+        try storeInt8(rotated, in: keys, first: session.position * kv, count: prefix * kv)
+        try storeInt8(rawV, in: values, first: session.position * kv, count: prefix * kv)
+        guard tail > 0 else { return }
+
+        // Prefix temporaries are dead. Keep only slot 1 across the last two layers.
+        poolIndex = 1
+        let rows = try scratch(tail * h)
+        try copyRows(hidden, prefix, into: rows, width: h, count: tail)
+        try apply(layer, index: index, hidden: rows, tokens: tail, dump: nil,
+                  session: session, rowOffset: prefix)
+        poolIndex = 2
+        try apply(layers[index + 1], index: index + 1, hidden: rows, tokens: tail, dump: nil,
+                  session: session, stateOnly: !finalLogits)
+        if finalLogits {
+            try copyRows(rows, tail - 1, into: hidden, width: h, destination: tokens - 1)
+        }
+    }
+
     private func sequenceOperator(
         _ layer: GPULayer, index: Int, normed: MTLBuffer, tokens: Int,
-        dump: ((String, [Float]) -> Void)?, session: LFM3Session?, prepared: Bool
+        dump: ((String, [Float]) -> Void)?, session: LFM3Session?, prepared: Bool, rowOffset: Int = 0
     ) throws -> MTLBuffer {
-        let startPos = session?.position ?? 0
+        let startPos = (session?.position ?? 0) + rowOffset
         var op: MTLBuffer
         if layer.type == "conv" {
             if let session {
@@ -811,7 +865,7 @@ public final class LFM3GPUModel {
         _ layer: GPULayer, index: Int, hidden: MTLBuffer, tokens: Int,
         dump: ((String, [Float]) -> Void)?, session: LFM3Session? = nil,
         prompts: [(LFM3Session, Int)] = [], prepared: Bool = false,
-        preparedNorm: MTLBuffer? = nil, stateOnly: Bool = false
+        preparedNorm: MTLBuffer? = nil, stateOnly: Bool = false, rowOffset: Int = 0
     ) throws {
         let scratchStart = poolIndex
         let h = config.hiddenSize
@@ -824,7 +878,7 @@ public final class LFM3GPUModel {
         var op: MTLBuffer
         if prompts.isEmpty {
             op = try sequenceOperator(layer, index: index, normed: normed, tokens: tokens,
-                                      dump: dump, session: session, prepared: prepared)
+                                      dump: dump, session: session, prepared: prepared, rowOffset: rowOffset)
         } else {
             // Only row-local operations may share the packed prompt dimension.
             // Keep each convolution history, attention window and RoPE origin separate.
@@ -879,6 +933,7 @@ public final class LFM3GPUModel {
 
         let f = config.intermediateSize
         let act: MTLBuffer
+        var downOutput: MTLBuffer?
         if tokens == 1, dump == nil, h == 2048, f == 7680, ctx.device.supportsFamily(.apple10) {
             act = try scratch(f)
             let a = layer.w1.mppBuffers
@@ -897,6 +952,9 @@ public final class LFM3GPUModel {
             // For short prompts the extra live accumulator costs more than the
             // saved traffic. Fuse only the measured M5 prefill shapes.
             if (97...512).contains(tokens), h == 2048, f == 7680, ctx.device.supportsFamily(.apple10) {
+                // Reserve the smaller result first. The large SwiGLU activation
+                // can then reuse the slot for the 3-way convolution projection.
+                downOutput = try scratch(((tokens + 31) / 32 * 32) * h)
                 act = try projectMPP(layer.w1, packed: packed, tokens: tokens, swigluUp: layer.w3)
                 try mark("\(index).w1w3")
             } else {
@@ -919,7 +977,7 @@ public final class LFM3GPUModel {
         }
         let ffn: MTLBuffer
         if tokens > 1 {
-            ffn = try projectMPP(layer.w2, packed: act, tokens: tokens)
+            ffn = try projectMPP(layer.w2, packed: act, tokens: tokens, into: downOutput)
         } else {
             ffn = try scratch(h)
             try layer.w2.run(ctx, x: act, y: ffn)
@@ -1079,6 +1137,17 @@ public final class LFM3GPUModel {
         return out
     }
 
+    private func rotateKeys(_ k: MTLBuffer, norm: MTLBuffer, into output: MTLBuffer,
+                            tokens: Int, start: Int, theta: Float, pairs: Int,
+                            row: Int = 0, destination: Int = 0, mask: UInt32 = .max) throws {
+        let kv = config.numKVHeads, d = config.headDim
+        try run("norm_rope_heads",
+                buffers: [(norm, 1), (output, 2)], slices: [(k, row * kv * d * 4, 0)],
+                constants: [(UInt32(kv), 3), (UInt32(d), 4), (UInt32(pairs), 7),
+                            (UInt32(start), 8), (UInt32(kv), 9), (UInt32(destination), 10), (mask, 11)],
+                floats: [(config.normEps, 5), (theta, 6)], groups: tokens * kv, threadsPerGroup: 128)
+    }
+
     /// Attention path reading/writing the KV cache, shared by prefill and decode.
     private func attentionCached(
         _ layer: GPULayer, _ x: MTLBuffer, _ tokens: Int, startPos: Int, extended: Bool, precision: LFM3Session.FullAttentionCache,
@@ -1176,14 +1245,8 @@ public final class LFM3GPUModel {
                     ],
                     floats: [(cfg.normEps, 5), (theta, 6)],
                     groups: tokens * heads, threadsPerGroup: 128)
-            try run("norm_rope_heads",
-                    buffers: [(kN, 1), (keyOutput, 2)], slices: [(k, row * width * 4, 0)],
-                    constants: [
-                        (UInt32(kvHeads), 3), (UInt32(d), 4), (UInt32(rotated), 7),
-                        (UInt32(startPos), 8), (UInt32(kvHeads), 9), (UInt32(kvStart), 10), (cacheMask, 11),
-                    ],
-                    floats: [(cfg.normEps, 5), (theta, 6)],
-                    groups: tokens * kvHeads, threadsPerGroup: 128)
+            try rotateKeys(k, norm: kN, into: keyOutput, tokens: tokens, start: startPos,
+                           theta: theta, pairs: rotated, row: row, destination: kvStart, mask: cacheMask)
             if slidingCache {
                 try run("copy_sliding_cache_rows", buffers: [(valueOutput, 0), (vCache, 1)],
                         constants: [(UInt32(startPos), 2), (UInt32(width), 3), (cacheMask, 4)],
@@ -1562,7 +1625,7 @@ public final class LFM3GPUModel {
 
     /// With an up projection, return packed BF16 SwiGLU rows directly for w2.
     private func projectMPP(_ linear: NVFP4Linear, packed: MTLBuffer, tokens: Int,
-                            swigluUp: NVFP4Linear? = nil) throws -> MTLBuffer {
+                            swigluUp: NVFP4Linear? = nil, into output: MTLBuffer? = nil) throws -> MTLBuffer {
         precondition(linear.rows % 32 == 0 && linear.cols % 64 == 0)
         let mp = (tokens + 31) / 32 * 32
         let apple10 = ctx.device.supportsFamily(.apple10)
@@ -1599,7 +1662,7 @@ public final class LFM3GPUModel {
         let groupsM = (rowTiles + simdGroups - 1) / simdGroups
         let pso = try mppPrefillPSO(tile, swiglu: swigluUp != nil)
         let w = linear.mppBuffers
-        let y = try scratch(mp * linear.rows / (swigluUp == nil ? 1 : 2))
+        let y = try output ?? scratch(mp * linear.rows / (swigluUp == nil ? 1 : 2))
         var buffers: [(MTLBuffer, Int, Int)] = [
             (w.packed, 0, 0), (w.scales, 0, 1), (w.global, 0, 2), (packed, 0, 3), (y, 0, 4)
         ]
@@ -2165,7 +2228,7 @@ extension LFM3GPUModel {
             (range == ids.indices ? media : media?.slice(range, width: config.hiddenSize))
         let result = try forwardChunk(tokenIDs: Array(ids[range]), dump: nil, session: session,
                                       argmaxOnly: true, media: features, suppressing: suppressing,
-                                      finalLogits: final, admission: progress)
+                                      finalLogits: final, remainingRows: ids.count - end, admission: progress)
         return final && progress?.paused == nil ? Int(result[0]) : nil
     }
 }
