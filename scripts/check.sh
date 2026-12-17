@@ -60,7 +60,7 @@ bundle=MetalEngine_MetalEngine.bundle
 stage="$tmp/MetalEngine"
 mkdir -p "$stage/agent" "$stage/.build/release" "$tmp/unpacked"
 cp metal LICENSE "$stage/"
-cp agent/{serve,protocol,batching,native,generate,responses,codex_local}.py "$stage/agent/"
+cp agent/{serve,protocol,batching,native,generate,responses,codex_local,setup_local}.py "$stage/agent/"
 cp -R "$bin/lfm3-check" "$bin/$bundle" "$stage/.build/release/"
 (
     cd "$tmp"
@@ -85,6 +85,11 @@ codesign --verify --strict "$worker"
 otool -P "$worker" | grep 'NSMicrophoneUsageDescription'
 "$cli/metal" --help >/dev/null
 "$cli/metal" listen --help >/dev/null
+# Exercise packaged imports under an isolated home. Never activate a login job.
+HOME="$tmp/setup home" "$cli/metal" setup-agents >/dev/null
+service="$tmp/setup home/Library/Application Support/MetalEngine/OpenCode"
+plutil -lint "$service/local.metalengine.opencode.plist"
+python3 -EsB "$service/MetalEngine/agent/serve.py" --help >/dev/null
 status=0
 "$worker" 2>"$tmp/usage" || status=$?
 [[ $status == 2 ]] || exit 1

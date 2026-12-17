@@ -140,6 +140,7 @@ def main():
     actions = parser.add_subparsers(dest="command", required=True)
     if (Path(__file__).resolve().parent / "scripts/benchmark.py").is_file():
         actions.add_parser("benchmark", help="run the M5 benchmark protocol (see benchmark --help)")
+    actions.add_parser("setup-agents", help="prepare a fresh shared Codex and OpenCode service on macOS")
     actions.add_parser("codex", help="run Codex with a separate local LFM3 Omni profile")
     listen = actions.add_parser("listen", help="transcribe one utterance from raw PCM or the microphone",
                                 description="Read up to 20 s of raw 16 kHz mono signed 16-bit little-endian PCM on stdin.")
@@ -177,6 +178,9 @@ def main():
     args = parser.parse_args()
     if not WORKER.is_file():
         parser.error("Build first with swift build -c release --product lfm3-check")
+    if args.command == "setup-agents":
+        import setup_local
+        return setup_local.main()
     if args.command == "listen":
         if args.mic != sys.stdin.isatty():
             parser.error("Use --mic in a terminal, or pipe raw 16 kHz mono s16le PCM without --mic.")

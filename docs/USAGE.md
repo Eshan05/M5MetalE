@@ -68,6 +68,7 @@ The server listens on IPv4 loopback. Every endpoint requires the launch key.
 Requests with a browser origin are rejected. Send complete history for follow-ups.
 `GET /v1/models` lists the model and `POST /v1/chat/completions` accepts the
 [greedy text and tool subset](../agent/README.md#scope), with optional SSE.
+The default continuous server also accepts [multimodal chat](#multimodal-chat).
 
 ### Continuous HTTP batching
 
@@ -87,6 +88,85 @@ processing, decoding, completed requests and cancellations. It contains no
 prompt or client identifiers. A full queue or a busy native worker returns
 HTTP 429. [Measurements and checks](../evals/m5-air/http/).
 
+### Multimodal chat
+
+Use `POST /v1/chat/completions` with the complete `messages` array on each
+turn. Include earlier attachments and assistant responses, even when your
+next question is just text. The server follows the supplied order. You can
+edit an earlier turn or branch a conversation by changing that array.
+The session ID only controls feature reuse. It never retrieves messages.
+
+User content can be a string or a list of these blocks. Assistant, system,
+developer and tool messages retain their usual text and tool formats.
+
+| Block | Payload |
+|---|---|
+| `text` | `{"type":"text","text":"What changed?"}` |
+| `image_url` | `{"type":"image_url","image_url":{"url":"data:image/png;base64,…"}}` or JPEG (`image/jpeg`). Omit `detail` or use `auto`. |
+| `input_audio` | `{"type":"input_audio","input_audio":{"format":"wav","data":"…"}}` with raw base64 WAV, up to 20 seconds per recording. |
+| `video_url` (MetalEngine extension) | `{"type":"video_url","video_url":{"url":"data:video/mp4;base64,…","soundtrack":true}}` or MOV (`video/quicktime`). Native timestamped video includes its soundtrack by default. Set `soundtrack` to false to mute it. |
+
+All media is inline. Chat reads images and WAVs in memory and decodes videos
+from private temporary files removed after the request. URLs and paths to
+external resources are rejected. Up to 64 attachments can share the 32 MiB
+JSON body limit, including base64. The entire conversation must fit in the
+32,768-token context. Oversized histories fail instead of dropping turns.
+The serial server accepts text chat. The per-session OpenCode launcher also
+accepts PNG and JPEG attachments. For WAV or video, use continuous HTTP chat
+or launch OpenCode with `--generate-content`.
+
+#### Cache repeated visuals
+
+Launch `./metal serve --media-cache-mib 32` with the [server key](#local-text-api)
+set. A positive worker budget (maximum 64 MiB, default zero) and an explicit
+`cache_session` (1–128 UTF-8 bytes) are both required. Choose a unique ID for
+each conversation. The same rules apply to `/v1/media`. Session IDs separate
+entries within a trusted worker. Use separate servers and keys for different
+trust boundaries.
+
+From the repository root, send an image and then ask a text follow-up.
+
+```python
+import base64, json, os, uuid
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+png = Path("evals/m5-air/repro/fixtures/shapes-512.png").read_bytes()
+image = "data:image/png;base64," + base64.b64encode(png).decode()
+history = []
+session = uuid.uuid4().hex
+
+def ask(content):
+    history.append({"role": "user", "content": content})
+    body = dict(model="lfm3-omni:latest", messages=history, cache_session=session, max_tokens=64)
+    request = Request("http://127.0.0.1:8080/v1/chat/completions", json.dumps(body).encode(),
+                      {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["METALENGINE_KEY"]})
+    with urlopen(request) as response:
+        result = json.load(response)
+    history.append(result["choices"][0]["message"])
+    print(history[-1]["content"], result["usage"]["prompt_tokens_details"])
+
+ask([{"type": "image_url", "image_url": {"url": image}},
+     {"type": "text", "text": "Describe the shapes."}])
+ask("What color is the square?")
+```
+
+Only projected visual features are cached in RAM. The worker shares one
+least-recently-used budget across sessions, with a 64-entry cap. Entries too
+large for the budget bypass the cache. Restarting the server clears it.
+Encoders stay warm between turns, including intervening text turns. A macOS
+memory warning or critical pressure event drops the worker’s retained encoder
+and visual cache. In-flight encoding keeps its own reference until it finishes.
+The next media request may take longer while the encoder reloads. The same
+policy applies to the local media batch worker. There is no idle timeout.
+[Image bytes and video frame pairs](../evals/m5-air/features/#what-is-safe-to-reuse)
+determine matches. Each request recomputes audio, soundtrack alignment,
+prompt processing and generation. Repeated uploads still count toward the body
+limit. Media requests with caching enabled report `visual_cache_hits` and
+`visual_cache_misses` in `usage.prompt_tokens_details`. Counts refer to images
+or frame pairs. `cached_tokens` counts only reused decoder tokens. For SSE use
+`"stream_options":{"include_usage":true}`.
+
 ### Native HTTP requests
 
 Use the same bearer key while the default server is running. These are local
@@ -97,7 +177,7 @@ after each request. Four simultaneous native requests can hold upload slots.
 
 | Route | Request fields | Response |
 |---|---|---|
-| `POST /v1/media` | `prompt`, at least one of `image` (PNG/JPEG), `video` (MP4/MOV) or `wave` (WAV). One visual input. Optional `max_tokens` (1–1024), `stream`, `stream_options`, `frames`, `soundtrack`. | Chat completion or SSE |
+| `POST /v1/media` | `prompt`, at least one of `image` (PNG/JPEG), `video` (MP4/MOV) or `wave` (WAV). One visual input. Optional `cache_session`, `max_tokens` (1–1024), `stream`, `stream_options`, `frames`, `soundtrack`. | Chat completion or SSE |
 | `POST /v1/audio/transcriptions` | `wave`, up to 20 seconds. Exact digital silence returns `NO SPEECH`. | JSON with `text` |
 | `POST /v1/audio/speech` | English `input`, optional `voice` (`female` or `male`), unsigned `seed`, `sentence_groups`, `response_format` (`wav`). | Complete 24 kHz mono WAV |
 | `POST /v1/documents` | `document`, `question`, optional `max_tokens` (1–1024) | Checked `text`, `evidence`, `attempts` |
@@ -113,9 +193,9 @@ TensorOps path. These tasks can still compete for GPU time and memory.
 Live drafts and microphone capture remain local to `./metal listen`.
 
 JSON body limits including base64 are 32 MiB for media, 12 MiB for transcription
-or digits, 8 MiB for documents, 16 KiB for synthesis and 1 MiB for chat.
-Media images are limited to 32 million pixels. The optional [visual
-cache](#repeat-media) belongs to the line-based media worker.
+or digits, 8 MiB for documents, 16 KiB for synthesis and 1 MiB for text chat.
+Chat with attachments accepts up to 32 MiB including up to 1 MiB of rendered
+text and tool instructions. Images are limited to 32 million pixels each.
 
 ```sh
 # With the server running and METALENGINE_KEY exported in this shell
@@ -139,11 +219,16 @@ Each worker is a single trust boundary. Use separate workers and keys for unrela
 
 - The active chat continues directly. When you switch chats, the worker saves the consumed token IDs, sliding windows and convolution history. It keeps untouched full-attention keys and values in the same GPU buffers, copying only 128-token blocks that a restore, prompt or maximum-length reply could overwrite.
 - Shared system instructions and tool definitions can reuse the last complete 512-token block boundary in the initial system message. The checkpoint stays immutable while each branch advances. Shorter instructions are processed normally to preserve prefill chunking.
+- On fresh text prompts of at least 4,096 tokens, the worker also saves the last 512-token boundary strictly before the end. A retry or a new question about the same document can resume there if all preceding tokens match. This shares the existing budget. Use `./metal serve --serial --no-tail-checkpoint` or `python3 -B agent/serve.py --no-tail-checkpoint` to keep only the earlier reuse behavior. The linear `./metal chat` command keeps only its active conversation.
 - The default **64 MiB** budget covers inactive token IDs and copied state. The worker keeps up to 16 prefixes, favoring recent entries that fit. Model weights, the active session and temporary work buffers use additional memory. macOS memory pressure clears inactive entries.
 - A short interruption can leave most of a 32K chat intact. Two unrelated long chats can require more space. When a prefix no longer fits, the worker drops it and processes the supplied history again on return. Use `./metal serve --serial --prefix-cache-mib 256` to allow larger overlaps.
-- Set `--prefix-cache-mib 0` to keep only the active conversation. Restarting the worker clears all history. The engine writes no prefix data to disk. A cancelled turn cannot become a saved continuation. A fully processed shared instruction block may remain reusable.
+- Set `--prefix-cache-mib 0` to keep only the active conversation. Restarting the worker clears all history. The engine writes no prefix data to disk. A cancelled turn cannot become a saved continuation. Completed prompt checkpoints may remain reusable.
 
 [Replay and isolation checks](../agent/README.md#local-checks) cover interleaved requests and the system and tool paths. Reuse reduces time spent processing repeated input. Fresh prompts and token generation still run through the same kernels.
+
+## Codex and T3 Code
+
+Run `./metal codex` with the installed Codex CLI. For microphone messages in T3 Code, configure the [shared local service](../agent/README.md#shared-local-service-on-macos) and select the dedicated Codex provider with raw audio enabled. The service also accepts OpenCode requests.
 
 ## OpenCode on this Mac
 
@@ -156,7 +241,16 @@ python3 -B /path/to/metal-engine/agent/serve.py
 
 The launcher selects **LFM3 Omni · Metal** for one standalone OpenCode 2
 session. It uses the installed Ollama checkpoint with a Swift Metal worker.
-See [agent usage, limits and tests](../agent/README.md).
+Attach a PNG or JPEG with `-- run -f screenshot.png -- "Explain this screen."`
+after the launcher path. Use `--text-only` before the first `--` to disable images.
+For WAV and video, use the local GenerateContent adapter. The launch uses
+a loopback endpoint and an ephemeral key. Inference stays on the Mac.
+
+```sh
+python3 -B agent/serve.py --generate-content -- run -f question.wav -f clip.mp4 -- "Answer the spoken question."
+```
+
+See [agent usage, limits and tests](../agent/README.md#attach-audio-and-video).
 
 ## Answer questions about a local document
 
@@ -207,6 +301,9 @@ Use a nonempty prompt (up to 32,768 UTF-8 bytes), optional WAV (up to
 default to 64 tokens and range from 1 to 1,024 within the context budget.
 
 ### Repeat media
+
+For HTTP clients, [enable visual caching in multimodal chat](#cache-repeated-visuals)
+or send `cache_session` to `/v1/media`. The examples below use the line-based worker.
 
 Run one resident worker and send one JSON array per line. Choose a distinct
 `cacheSession` for each conversation. Send a standalone clear command to
