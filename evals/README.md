@@ -16,6 +16,45 @@ Use one split per run and report each separately.
 
 Once you inspect a holdout, treat it as seen. Move any case used for tuning to development. Keep a known failure as a regression and preserve its original expected answer. A rerun cannot restore holdout status. If you inspect a set outside this workflow, record it as development before another evaluation.
 
+## Long conversations on M5
+
+Run the local worker against 108 development turns. Each conversation starts in a separate process. Each later turn includes the model’s own replies, including mistakes. The worker uses the prepared decoder, NVFP4 output head and INT8 global KV. No server, external dataset or judge model is required.
+
+~~~sh
+swift build -c release --product lfm3-check
+out=$(mktemp -d "$HOME/Dump/Scratch/metale-horizon.XXXXXXXX")
+python3 -B evals/horizon.py "$out/results"
+~~~
+
+| Suite | Turns | What changes |
+|---|---:|---|
+| `knowledge` | 24 | Track routes, ownership, quantities, approvals and revoked identifiers over roughly 30K input tokens. Each dispatch includes 49 unrelated depot records. |
+| `compact` | 24 | The same dispatch decisions and questions without the depot records. |
+| `coding` | 20 | Maintain one SQLite sales report across changes to filtering, ranking, refunds and grouping. |
+| `warehouse` | 20 | The same requests with the three live table definitions dispersed among 1,335 archived definitions. |
+| `feedback` | 20 | The short schema with the last SQL preparation error, if any, included on the next turn. No fixture, score or reference answer enters the conversation. |
+
+Repeat `--suite` to select specific conversations. The two families share prompts across conditions. Report the scores separately. Earlier errors can propagate across turns, so individual turns are correlated. The compact comparisons also change the answers retained in later history. These probes measure grounded recall and SQL revision, with no claim about general knowledge or repository-level software engineering.
+
+Recall requires exact answers after trimming whitespace. The SQL grader compares ordered output with reference queries on seven in-memory databases including ties, empty sales, multiple refunds and shops without sales. It permits a single read-only SELECT or WITH query with a limited set of functions and a VM instruction budget. Truncated answers fail. Hidden cases are withheld from the model and available for inspection in [the generator](horizon_cases.py).
+
+Each run records the plan, binary and shader hashes, per-turn answers, cache hits in tokens, timings and scores in a fresh directory. A completed run returns 1 on any miss. `./scripts/check.sh --m5` uses `--report-only` to log development scores and still fails on worker or harness errors. Offline checks exercise the scorer without inference. These results stay separate from release claims.
+
+### Compare the same conversations across engines
+
+Use the [prepared MLX environment](benchmarks/README.md) and installed Ollama checkpoint. Run the MetalEngine command above first. Set `out` to its parent directory and keep one empty destination per engine.
+
+~~~sh
+export MLX_VLM_HOME="${MLX_VLM_HOME:-$HOME/Dev/Tools/mlx-vlm}"
+for engine in ollama mlx mlx-q8; do
+    "$MLX_VLM_HOME/.venv/bin/python" -B evals/horizon_compare.py "$engine" "$out/$engine" || exit 1
+done
+~~~
+
+The adapters check the local model files, reuse the MetalEngine message template and use greedy generation with the same 32 or 240 token budgets. Ollama runs on a private loopback port with raw prompts and a 32K context. The runner checks the reported input length on every turn. MLX-VLM runs with its default head and cache in `mlx`. The optional `mlx-q8` profile quantizes the output head to NVFP4 and six global caches to eight bits. This is the benchmark adapter’s configuration. The engines can differ in rounding, masking and cache implementation.
+
+Compare the plan hashes and per-turn scores across directories. Every engine sees its own earlier answers, so a divergence can change subsequent inputs. MLX reuses each conversation’s exact token prefix and starts fresh if re-encoding changes a token. The runner verifies all six global cache lengths after generation. Comparison runs record misses and exit successfully on completion. Use the timing fields only to diagnose individual stalls. No paired speed measurement or holdout claim follows from these scores.
+
 ## Live transcription regression
 
 After the release build run `python3 -B evals/multimodal/listen.py`. It feeds all 12 stored WAVs as PCM, checks draft and final-only output against whole-file inference or the digital-silence guard, and requires a draft before EOF on the short speech fixture. It also checks real-time delivery in 20 ms packets, cancellation after a draft, split samples, invalid input and the 20-second limit. The check never opens a microphone. Matching the model on non-speech measures parity only.

@@ -5,6 +5,7 @@ benchmark-runner	32K public streaming comparison, six paired trials	evals/m5-air
 benchmark-runner	context curve, 72 replies across eight input lengths	evals/benchmarks/context_curve.py; docs/PERFORMANCE.md	full	decode tok/s, first-token and completion latency
 benchmark-runner	benchmark planning, model/archive/prompt checks, benchmark-client compile	evals/benchmarks/README.md; evals/benchmarks/suite.py	plan (no inference/timing)	preflight and compile status only
 benchmark-runner	published README metrics and chart consistency	evals/benchmarks/published.py; evals/m5-air/charts.py	scorer-only	validates recorded numbers against published tables/charts; does not time
+quality-development	long conversations, 24 dispatch turns in two conditions and 20 SQL revisions in three conditions	evals/horizon.py; evals/horizon_cases.py; evals/horizon_compare.py; evals/horizon_mlx.py; evals/README.md	development / --m5	per-turn recall, executable query correctness, last-five accuracy and cache reuse
 quality-regression	fixed document-answer regression, eight original cases	evals/regression/documents.json; evals/check.py	regression	answer correctness only
 quality-regression	linked-record document-answer regression, 12 cases	evals/regression/linked-documents.json; evals/check.py	regression	answer correctness only
 quality-regression	context regression plan, 7 archived tasks	evals/regression/context.json; evals/long-context/README.md	regression/scorer-only	archived answer/token quality; optional rerun has speed metrics separately
