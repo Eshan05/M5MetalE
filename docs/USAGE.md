@@ -2,7 +2,7 @@
 
 Start with the [download or source build instructions](../README.md#quick-start). Run CLI examples from the extracted `MetalEngine` folder or the repository root. Swift examples, test fixtures and benchmark scripts require the source checkout.
 
-[Text commands](#text-commands) · [Local API](#local-text-api) · [OpenCode](#opencode-on-this-mac) · [Documents](#answer-questions-about-a-local-document) · [Media](#mixed-requests-and-sampled-video) · [Live transcription](#live-transcription) · [Speech](#speech-generation) · [Input checks](#optional-local-input-checks) · [Batching](#concurrent-decoding)
+[Text commands](#text-commands) · [Embeddings](#embeddings) · [Local API](#local-text-api) · [OpenCode](#opencode-on-this-mac) · [Documents](#answer-questions-about-a-local-document) · [Media](#mixed-requests-and-sampled-video) · [Live transcription](#live-transcription) · [Speech](#speech-generation) · [Input checks](#optional-local-input-checks) · [Batching](#concurrent-decoding)
 
 ## Compatibility
 
@@ -42,6 +42,98 @@ After a release build, `python3 -B evals/m5-air/head_cache.py` compares fresh wo
 
 - **Four-row projections** are available with `./metal chat --four-rows` on M5. [Paired 32K trials](../evals/m5-air/energy/fused.md) measured 5.3% higher pooled throughput and 5.1% less device GPU energy per token. The effect on p95 varied. A subsequent [unpacking change](../evals/m5-air/energy/fused.md#packed-weight-unpacking) gained 6.0% in separate short paired tests against the previous four-row implementation. At 32K the [same updated build](../evals/m5-air/energy/fused.md#higher-power-replay-of-the-same-build) averaged **85.93 tok/s** over 15 minutes from a nominal thermal start and **55.84 tok/s** from a warm start. Its fastest full reply reached 98.61 tok/s. Keep the default for ordinary use.
 - **GPU energy** is an opt-in experiment on M5. Try `./metal chat --paired-rows`. [Two 32K comparisons](../evals/m5-air/energy/) measured 6–8% lower device GPU energy per generated token. Speed varied and one prompt had slower p95 token delivery.
+
+## Embeddings
+
+Build from source on an Apple GPU family 10 Mac running macOS 26 or later.
+EmbeddingGemma 2 reads the local `embeddinggemma-2:440m` NVFP4 checkpoint directly.
+It can run independently of LFM3 Omni and the Ollama server.
+
+```sh
+swift build -c release --product lfm3-check
+# Only if this checkpoint is missing from your Ollama store
+ollama pull embeddinggemma-2:440m
+
+./metal embed "How does the request queue work?"
+./metal embed < agent/batching.py
+./metal embed --image screenshot.png "Find the failed request"
+```
+
+Each result contains a unit-length vector at `data[0].embedding` and a token count
+at `usage.prompt_tokens`. The default `raw` mode passes inputs through unchanged.
+Keep it for existing raw indexes, manually prefixed text and all image inputs.
+
+For a new retrieval index, embed the stored text or source code with `document`.
+Use `query` to search prose or `code-query` to find code by description.
+
+```sh
+./metal embed --mode document --title "Server guide" < docs/USAGE.md
+./metal embed --mode query "How do I start the server?"
+./metal embed --mode document < agent/batching.py
+./metal embed --mode code-query "Group requests while preserving input order"
+```
+
+| CLI `--mode` or HTTP `mode` | Text sent to the encoder |
+|---|---|
+| `raw` | Supplied input |
+| `query` | `task: search result \| query: {text}` |
+| `code-query` | `task: code retrieval \| query: {text}` |
+| `document` | `title: {title} \| text: {text}` |
+
+Omitting the title uses the literal `none`. These modes add the prompt every
+time. Supply unprefixed text and count the prompt toward the byte and token
+limits. If you change how stored documents are formatted, re-embed the corpus
+in a separate index before switching over.
+
+For repeated queries, start one authenticated loopback server. Use
+`--embeddings-only` to avoid loading the chat model or `--embeddings` to run
+both endpoints. The default chat server leaves embeddings disabled.
+
+```sh
+export METALENGINE_KEY="$(openssl rand -hex 32)"
+./metal serve --embeddings-only --port 8080 &
+server_pid=$!
+# After the server prints its URL, in the same shell
+curl -sS http://127.0.0.1:8080/v1/embeddings \
+  -H "Authorization: Bearer $METALENGINE_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"embeddinggemma-2:440m","input":["queue depth","worker backlog"]}'
+kill -TERM "$server_pid"
+```
+
+- Set `mode` once per HTTP request. In `document` mode, each input object can
+  include its own nonempty `title`. For example, send
+  `{"model":"embeddinggemma-2:440m","mode":"document","input":[{"title":"Queue","text":"Group waiting jobs."},"Untitled text"]}`.
+  Search that index with a separate request such as
+  `{"model":"embeddinggemma-2:440m","mode":"query","input":"How are jobs grouped?"}`.
+- `input` accepts a string, an object with `text` and/or `image`, or an ordered
+  list of 1–32 such inputs. Each object yields one joint vector. Supply a single
+  PNG or JPEG as raw base64 in `image`. URLs and file paths are rejected.
+- Each item allows 128 KiB of UTF-8 text and 8,192 tokens including special
+  tokens and image features. Larger inputs return an error without truncation.
+  Each image is limited to 8 MiB, 24 megapixels, 16,384 pixels per side and
+  a 280:1 aspect ratio. The full JSON body must fit in 12 MiB.
+- `dimensions` is fixed at 768. `encoding_format` defaults to `float`.
+  Use `base64` for little-endian float32 bytes.
+- One worker handles up to four simultaneous requests. Short texts can share
+  a GPU pass with independent positions, attention boundaries and pooling.
+  When the worker is busy or another connection is waiting, the server allows
+  up to 0.5 ms to collect nearby single-text requests of at most 512 UTF-8 bytes.
+  A lone request skips this wait. Extra requests receive HTTP 429 while all
+  four upload slots are occupied. Vision weights load on the first image.
+  The server unloads the model after ten idle minutes.
+- Short text groups (up to four items, each at most 512 UTF-8 bytes) can run
+  between GPU operations while a longer document or image request is in progress.
+  One worker owns the weights. Indexing continues between groups, using separate
+  activations and the entire document context. Three upload slots remain when
+  one indexer is active. Image preprocessing and initial model loads can still
+  delay a query.
+- Single text passes up to 64 tokens reuse a bounded workspace (about 6 MiB,
+  capped at 16 MiB) and up to four dispatch plans keyed by token count. The
+  engine recomputes the vector from the current input on every request.
+- In Swift, reuse a single `try EmbeddingGemma()` instance per serial owner.
+  Call `try encoder.embed(text, image: data)` with optional image bytes to get
+  `vector` and `tokens`.
 
 ## Local text API
 

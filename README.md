@@ -153,6 +153,8 @@ ollama pull lfm3-omni:latest
 - **Work with media** by [asking a spoken question about an image](docs/USAGE.md#mixed-requests-and-sampled-video), [analyzing video with synchronized sound](#native-video) or [synthesizing speech](docs/USAGE.md#speech-generation).
 - **Query documents** with [source excerpts and identifier verification](docs/USAGE.md#answer-questions-about-a-local-document).
 
+**EmbeddingGemma 2** · [Embed text, code and images](docs/USAGE.md#embeddings) with `./metal embed` or `POST /v1/embeddings` in the source build.
+
 ## Concurrent requests and repeat media
 
 **Archived measurements** · The following workload sections use the [original benchmark records](docs/PERFORMANCE.md). Each chart identifies its workload.
