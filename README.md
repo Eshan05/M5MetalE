@@ -153,7 +153,16 @@ ollama pull lfm3-omni:latest
 - **Work with media** by [asking a spoken question about an image](docs/USAGE.md#mixed-requests-and-sampled-video), [analyzing video with synchronized sound](#native-video) or [synthesizing speech](docs/USAGE.md#speech-generation).
 - **Query documents** with [source excerpts and identifier verification](docs/USAGE.md#answer-questions-about-a-local-document).
 
-**EmbeddingGemma 2** · [Embed text, code and images](docs/USAGE.md#embeddings) with `./metal embed` or `POST /v1/embeddings` in the source build.
+### Run EmbeddingGemma 2
+
+The prebuilt CLI includes [text, code and image embeddings](docs/USAGE.md#embeddings). On an M5 Mac with macOS 26 or later, download the weights once and run a query without loading LFM3 Omni.
+
+```sh
+ollama pull embeddinggemma-2:440m
+./metal embed --mode query "How does the request queue work?"
+```
+
+For repeated requests, use [`POST /v1/embeddings`](docs/USAGE.md#embeddings) with `./metal serve --embeddings-only`.
 
 ## Concurrent requests and repeat media
 

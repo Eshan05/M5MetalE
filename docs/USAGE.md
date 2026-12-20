@@ -45,12 +45,11 @@ After a release build, `python3 -B evals/m5-air/head_cache.py` compares fresh wo
 
 ## Embeddings
 
-Build from source on an Apple GPU family 10 Mac running macOS 26 or later.
+Use the [prebuilt CLI or a source build](../README.md#quick-start) on an Apple GPU family 10 Mac running macOS 26 or later.
 EmbeddingGemma 2 reads the local `embeddinggemma-2:440m` NVFP4 checkpoint directly.
 It can run independently of LFM3 Omni and the Ollama server.
 
 ```sh
-swift build -c release --product lfm3-check
 # Only if this checkpoint is missing from your Ollama store
 ollama pull embeddinggemma-2:440m
 
@@ -67,7 +66,7 @@ For a new retrieval index, embed the stored text or source code with `document`.
 Use `query` to search prose or `code-query` to find code by description.
 
 ```sh
-./metal embed --mode document --title "Server guide" < docs/USAGE.md
+./metal embed --mode document --title "Server guide" "Run ./metal serve to start the local server."
 ./metal embed --mode query "How do I start the server?"
 ./metal embed --mode document < agent/batching.py
 ./metal embed --mode code-query "Group requests while preserving input order"

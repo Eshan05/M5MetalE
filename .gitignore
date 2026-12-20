@@ -7,3 +7,4 @@ evals/reference/*.npz
 evals/reference/*.json
 __pycache__/
 evals/reference/*.log
+.DS_Store
