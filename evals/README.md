@@ -18,6 +18,8 @@ Once you inspect a holdout, treat it as seen. Move any case used for tuning to d
 
 ## EmbeddingGemma 2 on M5
 
+[View the four-engine results and paired optimization tests](EMBEDDINGS.md)
+
 With a local Ollama serving `embeddinggemma-2:440m` and a release build,
 run `python3 -B evals/embedding_gemma.py --ollama-port 11434`. Use
 `--cli /path/to/metal` to test an unpacked bundle. The check starts and stops
